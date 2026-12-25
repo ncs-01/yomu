@@ -49,7 +49,13 @@ final class ReadingFlowTests: XCTestCase {
         XCTAssertTrue(slider.waitForExistence(timeout: 3))
         slider.adjust(toNormalizedSliderPosition: 1)
         attach(app, "size")
+        let overlap = app.switches["Allow overlap"]
+        XCTAssertEqual(overlap.value as? String, "0")
+        overlap.switches.firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Large furigana may cover the next line."].waitForExistence(timeout: 3))
+        attach(app, "overlap")
         app.buttons["Reset"].tap()
+        XCTAssertEqual(overlap.value as? String, "0")
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5)).tap()   // closes the popover
 
         // The card swipes away by its header, or by the definitions; a nudge springs back.

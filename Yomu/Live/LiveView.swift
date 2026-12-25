@@ -39,7 +39,7 @@ final class LiveView: UIView {
     private let picture = CALayer()
     /// Sized like the frame at screen scale; its transform follows the page.
     private let overlayLayer = CALayer()
-    private var shownID = -1, shownSize = 0.0
+    private var shownID = -1, shownSize = 0.0, shownOverlap = false
     /// The buffer on screen, and the one before it, which the display may still be reading.
     private var retained: [LiveFrame] = []
 
@@ -83,14 +83,15 @@ final class LiveView: UIView {
         let scale = max(bounds.width / size.width, bounds.height / size.height)
         let fitted = CGSize(width: size.width * scale, height: size.height * scale)
         let rubySize = UserDefaults.standard.object(forKey: "rubySize") as? Double ?? RubyGeometry.defaultSize
+        let allowsOverlap = UserDefaults.standard.bool(forKey: "allowsOverlap")
 
-        if overlay.id != shownID || rubySize != shownSize {
-            (shownID, shownSize) = (overlay.id, rubySize)
+        if overlay.id != shownID || rubySize != shownSize || allowsOverlap != shownOverlap {
+            (shownID, shownSize, shownOverlap) = (overlay.id, rubySize, allowsOverlap)
             overlayLayer.sublayers?.forEach { $0.removeFromSuperlayer() }
             for word in overlay.words where !known.contains(word.knownKey) {
                 for ruby in word.ruby {
                     // No minimum: it would make the size depend on how close the camera was when reading.
-                    let run = RubyLayer(ruby, size: rubySize, scale: scale, minimum: 0)
+                    let run = RubyLayer(ruby, size: rubySize, scale: scale, minimum: 0, allowsOverlap: allowsOverlap)
                     run.contentsScale = max(traitCollection.displayScale, 2)
                     run.setNeedsDisplay()
                     overlayLayer.addSublayer(run)

@@ -12,9 +12,9 @@ final class RubyLayer: CALayer {
     private var fontSize: CGFloat = 0
     private static let ink = UIColor(red: 0.13, green: 0.16, blue: 0.42, alpha: 1)
 
-    convenience init(_ ruby: PageWord.Ruby, size: Double, scale: CGFloat, minimum: CGFloat = 14) {
+    convenience init(_ ruby: PageWord.Ruby, size: Double, scale: CGFloat, minimum: CGFloat = 14, allowsOverlap: Bool = false) {
         self.init()
-        let geometry = RubyGeometry(ruby, size: size, scale: scale, minimum: minimum)
+        let geometry = RubyGeometry(ruby, size: size, scale: scale, minimum: minimum, allowsOverlap: allowsOverlap)
         fontSize = max(geometry.fontSize, 1)
         isVertical = ruby.quad.isVertical
 

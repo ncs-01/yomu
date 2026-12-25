@@ -89,6 +89,7 @@ struct PageScreen: View {
     /// Called with true when a swipe to leave starts, false if it is abandoned.
     let onPeek: (Bool) -> Void
     @AppStorage("rubySize") private var rubySize = RubyGeometry.defaultSize
+    @AppStorage("allowsOverlap") private var allowsOverlap = false
     @AppStorage("translatesSentences") private var translatesSentences = false
     @Environment(\.modelContext) private var context
     @State private var showsChecklist = false
@@ -118,7 +119,7 @@ struct PageScreen: View {
 
     private var page: some View {
         PageCanvas(image: session.image, words: session.words, showsAllRuby: mode == .reading,
-                   rubySize: rubySize, knownIDs: session.knownIDs, testIDs: session.testIDs,
+                   rubySize: rubySize, allowsOverlap: allowsOverlap, knownIDs: session.knownIDs, testIDs: session.testIDs,
                    selection: session.selection, onTap: select, onSwipe: swipe)
             .clipShape(.rect(cornerRadius: isDragging ? 40 : 0))
             .scaleEffect(1 - min(max(drag.height, 0) / 2400, 0.2))
@@ -158,10 +159,12 @@ struct PageScreen: View {
                         Slider(value: $rubySize, in: RubyGeometry.sizes, step: 0.05) { Text("Furigana size") }
                         Text("あ").font(.title2)
                     }
-                    Text("Limited by the space between lines.").font(.caption).foregroundStyle(.secondary)
-                    Button("Reset") { rubySize = RubyGeometry.defaultSize }
+                    Toggle("Allow overlap", isOn: $allowsOverlap).font(.subheadline)
+                    Text(allowsOverlap ? "Large furigana may cover the next line." : "Limited by the space between lines.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Button("Reset") { (rubySize, allowsOverlap) = (RubyGeometry.defaultSize, false) }
                         .font(.footnote)
-                        .disabled(rubySize == RubyGeometry.defaultSize)
+                        .disabled(rubySize == RubyGeometry.defaultSize && !allowsOverlap)
                 }
                 .padding(18)
                 .frame(width: 290)

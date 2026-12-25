@@ -13,7 +13,7 @@ With a free Apple ID the app stops opening after 7 days; press Run again.
 
 ## Using it
 - **Live** shows furigana right on the camera view. Press the shutter to freeze the page and tap words.
-- **aA** sets furigana size; it never grows past the blank space between lines. Pinch to zoom.
+- **aA** sets furigana size; it stays within the blank space between lines unless you turn on **Allow overlap**. Pinch to zoom.
 - Tap a word, then the translate icon, for its sentence in English (iOS downloads Japanese once). iPhone only, not the Simulator.
 - The ✓ on a word card, or the checklist button, marks kanji words as known: no furigana from then on. On later pages they get a dot; tap to test yourself.
 - Swipe the word card down to close it.

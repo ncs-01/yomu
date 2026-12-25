@@ -319,6 +319,13 @@ final class PageReaderTests: XCTestCase {
         XCTAssertEqual(count, 2)
     }
 
+    func testOverlapOnlyWhenAllowed() {
+        let quad = Quad(topLeft: .zero, topRight: CGPoint(x: 80, y: 0), bottomRight: CGPoint(x: 80, y: 40), bottomLeft: CGPoint(x: 0, y: 40))
+        let ruby = PageWord.Ruby(text: "かな", quad: quad, em: 40, room: 10)
+        XCTAssertLessThanOrEqual(RubyGeometry(ruby, size: 1, scale: 1).fontSize, 10)
+        XCTAssertEqual(RubyGeometry(ruby, size: 1, scale: 1, allowsOverlap: true).fontSize, 40)
+    }
+
     /// A new reading of the same page mustn't resize furigana that is already showing, unless the space
     /// between the lines turns out to be clearly smaller.
     func testRereadingKeepsSizes() async throws {
