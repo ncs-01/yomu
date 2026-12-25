@@ -2,10 +2,10 @@ import XCTest
 
 /// Walks the whole loop. In the Simulator the shutter captures a rendered sample page.
 final class ReadingFlowTests: XCTestCase {
-    @MainActor func testCaptureTapSaveReview() {
+    @MainActor func testCaptureTapStudyKnow() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["-readingMode", "learning"]
+        app.launchArguments = ["-readingMode", "learning", "-kanjiLevel", "0", "-inMemory", "YES"]
         app.resetAuthorizationStatus(for: .camera)
         app.launch()
         let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Allow"]
@@ -25,13 +25,16 @@ final class ReadingFlowTests: XCTestCase {
         }
         XCTAssertTrue(title.exists)
 
-        // Leftovers from an earlier run would turn "save" into "remove".
-        if app.buttons["Remove saved word"].exists { app.buttons["Remove saved word"].tap() }
-        let save = app.buttons["Save word"]
-        XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: true, timeout: 5))
-        save.tap()
-        XCTAssertTrue(app.buttons["Remove saved word"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["にんげん"].exists)
         attach(app, "card")
+        XCTAssertTrue(app.buttons["Hide meaning"].exists)   // open by default
+        let japanese = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '立って歩き'")).firstMatch
+        if app.buttons["Hide Japanese definition"].exists { app.buttons["Hide Japanese definition"].tap() }
+        XCTAssertTrue(app.buttons["Show Japanese definition"].waitForExistence(timeout: 3))
+        app.buttons["Show Japanese definition"].tap()
+        XCTAssertTrue(japanese.waitForExistence(timeout: 3))
+        attach(app, "japanese")
+        app.buttons["Hide Japanese definition"].tap()
 
         // The setting is remembered between runs, so start from off.
         let translate = app.buttons["Translate sentence"], hide = app.buttons["Hide sentence translation"]
@@ -44,7 +47,7 @@ final class ReadingFlowTests: XCTestCase {
         hide.tap()
         XCTAssertTrue(translate.waitForExistence(timeout: 3))
 
-        app.buttons["Furigana size"].tap()
+        app.buttons["Furigana options"].tap()
         let slider = app.sliders.firstMatch
         XCTAssertTrue(slider.waitForExistence(timeout: 3))
         slider.adjust(toNormalizedSliderPosition: 1)
@@ -56,7 +59,7 @@ final class ReadingFlowTests: XCTestCase {
         attach(app, "overlap")
         app.buttons["Reset"].tap()
         XCTAssertEqual(overlap.value as? String, "0")
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5)).tap()   // closes the popover
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.55)).tap()   // closes the popover
 
         // The card swipes away by its header, or by the definitions; a nudge springs back.
         func dragCard(from y: Double, by dy: Double) {
@@ -91,61 +94,76 @@ final class ReadingFlowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["人間"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.staticTexts["吾輩はここで始めて人間というものを見た。"].exists)
 
-        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Review'")).firstMatch.tap()
-        app.buttons["Show answer"].tap()
-        attach(app, "flashcard")
-        app.buttons["Got it"].tap()
-        XCTAssertTrue(app.staticTexts["All done"].waitForExistence(timeout: 3))
+
+        // Known words move to their own list, which can be cleared.
+        app.buttons["Mark 人間 as known"].tap()
+        XCTAssertTrue(app.staticTexts["人間"].waitForNonExistence(timeout: 3))
+        app.buttons["Known"].tap()
+        XCTAssertTrue(app.staticTexts["人間"].waitForExistence(timeout: 3))
+        attach(app, "known")
+        app.buttons["Clear"].tap()
+        let confirm = app.buttons["Clear 1 word"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 3))
+        attach(app, "clear")
+        confirm.tap()
+        XCTAssertTrue(app.staticTexts["No known words"].waitForExistence(timeout: 3))
     }
 
     @MainActor func testKnownWords() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["-readingMode", "reading", "-inMemory", "YES"]
+        app.launchArguments = ["-readingMode", "reading", "-inMemory", "YES", "-kanjiLevel", "0"]
         app.launch()
         let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Allow"]
         if allow.waitForExistence(timeout: 2) { allow.tap() }
-        let shutter = app.buttons["Capture page"], list = app.buttons["Kanji on this page"]
+        let shutter = app.buttons["Capture page"], options = app.buttons["Furigana options"]
         let word = app.coordinate(withNormalizedOffset: CGVector(dx: 0.57, dy: 0.455))
         XCTAssertTrue(shutter.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        let known = app.buttons["Move back to study list"], unknown = app.buttons["Mark as known"]
+        func tapWord(until button: XCUIElement) {
+            for _ in 0..<8 where !button.exists {
+                word.tap()
+                _ = button.waitForExistence(timeout: 2)
+            }
+            XCTAssertTrue(button.exists)
+        }
 
-        // Check one word off from its card and one from the page's list.
         shutter.tap()
-        XCTAssertTrue(list.waitForExistence(timeout: 10))
-        word.tap()
-        XCTAssertTrue(app.buttons["Mark as known"].waitForExistence(timeout: 3))
-        app.buttons["Mark as known"].tap()
-        XCTAssertTrue(app.buttons["Unmark as known"].waitForExistence(timeout: 3))
-        list.tap()
-        let cat = app.buttons["猫, ねこ"]
-        XCTAssertTrue(cat.waitForExistence(timeout: 3))
-        cat.tap()
-        XCTAssertTrue(cat.wait(for: \.isSelected, toEqual: true, timeout: 3))
-        attach(app, "list")
-        app.buttons["Done"].tap()
-        app.buttons["Close page"].tap()
-
-        // The next page tests it: no reading until asked.
-        shutter.tap()
-        XCTAssertTrue(list.waitForExistence(timeout: 10))
-        attach(app, "dots")
-        word.tap()
-        XCTAssertTrue(app.buttons["Show answer"].waitForExistence(timeout: 3))
-        XCTAssertFalse(app.staticTexts["にんげん"].exists)
-        attach(app, "question")
-        app.buttons["Show answer"].tap()
-        XCTAssertTrue(app.staticTexts["にんげん"].waitForExistence(timeout: 3))
-        XCTAssertTrue(app.staticTexts["1. human being; human; person; man; mankind; humankind"].waitForExistence(timeout: 3))
-        attach(app, "verdict")
-        app.buttons["Forgot"].tap()
-        XCTAssertTrue(app.buttons["Mark as known"].waitForExistence(timeout: 3))
-        app.buttons["Close page"].tap()
-
-        app.buttons["Vocabulary"].tap()
-        app.buttons["Known"].tap()
-        XCTAssertTrue(app.staticTexts["猫"].waitForExistence(timeout: 3))
-        XCTAssertFalse(app.staticTexts["人間"].exists)
+        XCTAssertTrue(options.waitForExistence(timeout: 10))
+        tapWord(until: unknown)
+        unknown.tap()
+        XCTAssertTrue(known.waitForExistence(timeout: 3))
         attach(app, "known")
+        app.buttons["Close page"].tap()
+
+        // It stays known on the next page, and moves back with another tap.
+        shutter.tap()
+        XCTAssertTrue(options.waitForExistence(timeout: 10))
+        attach(app, "bare")
+        tapWord(until: known)
+        known.tap()
+        XCTAssertTrue(unknown.waitForExistence(timeout: 3))
+        app.buttons["Close page"].tap()
+        app.buttons["Vocabulary"].tap()
+        XCTAssertTrue(app.staticTexts["人間"].waitForExistence(timeout: 3))
+    }
+
+    /// With a kanji level set, easy words are bare until looked up; a reading can be fixed with one tap.
+    @MainActor func testLevelAndFixedReading() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-readingMode", "reading", "-inMemory", "YES", "-kanjiLevel", "2", "-samplePage", "vertical", "-selectWord", "所"]
+        app.launch()
+        let fix = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Read as'")).firstMatch
+        XCTAssertTrue(fix.waitForExistence(timeout: 15))
+        attach(app, "level")
+        let reading = fix.label.replacingOccurrences(of: "Read as ", with: "")
+        fix.tap()
+        XCTAssertTrue(app.staticTexts[reading].waitForExistence(timeout: 5))
+        attach(app, "fixed")
+        app.buttons["Furigana options"].tap()
+        XCTAssertTrue(app.staticTexts["Kanji I can already read"].firstMatch.waitForExistence(timeout: 3))
+        attach(app, "options")
     }
 
     /// Live mode finds words, survives a capture, and turns off.
@@ -171,7 +189,7 @@ final class ReadingFlowTests: XCTestCase {
         sleep(1)
         attach(app, "live2")
         app.buttons["Capture page"].tap()
-        XCTAssertTrue(app.buttons["Kanji on this page"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Furigana options"].waitForExistence(timeout: 10))
         app.buttons["Close page"].tap()
         waitForWords()
         live.tap()

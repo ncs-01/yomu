@@ -1,86 +1,86 @@
 import SwiftData
 import SwiftUI
 
+/// Opening it is what puts a kanji word on the study list.
 struct WordCard: View {
     let word: PageWord
     let session: PageSession
     let onClose: () -> Void
     @Environment(\.modelContext) private var context
-    @Query private var sameSpelling: [SavedWord]
     /// Stays on from word to word until switched off.
     @AppStorage("translatesSentences") private var translatesSentences = false
+    @AppStorage("showsMeaning") private var showsMeaning = true
+    @AppStorage("showsJapanese") private var showsJapanese = false
+    @State private var japanese: String?
     @State private var entries: [DictionaryEntry]?
-    /// Set when a checked-off word turns up on a new page.
-    @State private var test: TestStage?
+    @State private var alternatives: [String] = []
+    @State private var asksForReading = false
+    @State private var typedReading = ""
     @State private var drag: CGFloat = 0
     @State private var isAtTop = true
     /// Decided when a drag over the definitions begins: does it move the card or scroll the text?
     @State private var dragMovesCard: Bool?
 
-    private enum TestStage { case question, verdict }
-
-    init(word: PageWord, session: PageSession, onClose: @escaping () -> Void) {
-        self.word = word
-        self.session = session
-        self.onClose = onClose
-        _test = State(initialValue: session.isTest(word) ? .question : nil)
-        let term = word.lemma
-        _sameSpelling = Query(filter: #Predicate { $0.term == term })
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 2) {
-                    if test == .question {
-                        Text("Do you remember this one?").font(.subheadline).foregroundStyle(.secondary)
-                    } else if headReading != word.lemma { Text(headReading).font(.subheadline).foregroundStyle(.secondary) }
-                    Text(word.lemma).font(.title.weight(.semibold))
-                    if word.surface != word.lemma, test != .question {
+                    Text(headReading.isEmpty ? "Reading unknown" : headReading)
+                        .font(headReading.isEmpty ? .headline : .largeTitle.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.5)
+                    if headReading != word.lemma { Text(word.lemma).font(.title3).foregroundStyle(.secondary) }
+                    if word.surface != word.lemma {
                         Text("On page: \(word.surface)（\(word.reading)）").font(.footnote).foregroundStyle(.secondary)
                     }
                 }
                 Spacer()
-                if test == nil {
-                    if word.isKanjiWord {
-                        let isKnown = session.isKnown(word)
-                        Button { session.setKnown(!isKnown, word, in: context) } label: {
-                            Image(systemName: isKnown ? "checkmark.circle.fill" : "checkmark.circle")
-                                .font(.title3)
-                                .frame(width: 44, height: 44)
-                                .contentShape(.rect)
-                        }
-                        .accessibilityLabel(isKnown ? "Unmark as known" : "Mark as known")
-                        .sensoryFeedback(.success, trigger: isKnown) { _, now in now }
-                    }
-                    Button { translatesSentences.toggle() } label: {
-                        Image(systemName: "translate")
-                            .font(.title3)
-                            .foregroundStyle(translatesSentences ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                if word.surface.containsKanji {
+                    let isKnown = session.isKnown(word)
+                    Button { session.setKnown(!isKnown, word, in: context) } label: {
+                        Image(systemName: isKnown ? "checkmark.circle.fill" : "checkmark.circle")
+                            .font(.title2)
                             .frame(width: 44, height: 44)
                             .contentShape(.rect)
                     }
-                        .accessibilityLabel(translatesSentences ? "Hide sentence translation" : "Translate sentence")
-                    Button(action: toggleSaved) {
-                        Image(systemName: saved.isEmpty ? "bookmark" : "bookmark.fill")
-                            .font(.title3)
-                            .frame(width: 44, height: 44)
-                            .contentShape(.rect)
-                    }
-                        .accessibilityLabel(saved.isEmpty ? "Save word" : "Remove saved word")
-                        .disabled(entries == nil)
-                        .sensoryFeedback(.success, trigger: saved.isEmpty) { _, isEmpty in !isEmpty }
+                    .accessibilityLabel(isKnown ? "Move back to study list" : "Mark as known")
+                    .sensoryFeedback(.success, trigger: isKnown) { _, now in now }
                 }
             }
             .contentShape(.rect)
             // High priority, so a swipe that starts on a button doesn't also press it.
             .highPriorityGesture(swipe(fromText: false))
-            if test == .question {
-                question
-            } else {
+            if word.surface.containsKanji { otherReadings }
+            HStack {
+                Button { withAnimation(.snappy) { showsMeaning.toggle() } } label: {
+                    Label("Meaning", systemImage: showsMeaning ? "chevron.down" : "chevron.right").frame(minHeight: 36)
+                }
+                .accessibilityLabel(showsMeaning ? "Hide meaning" : "Show meaning")
+                Spacer()
+                if showsMeaning {
+                    if japanese != nil {
+                        Button("日本語") { showsJapanese.toggle() }
+                            .foregroundStyle(showsJapanese ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                            .frame(minWidth: 44, minHeight: 36)
+                            .accessibilityLabel(showsJapanese ? "Hide Japanese definition" : "Show Japanese definition")
+                    }
+                    Button { translatesSentences.toggle() } label: {
+                        Image(systemName: "translate")
+                            .foregroundStyle(translatesSentences ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                            .frame(width: 44, height: 36)
+                            .contentShape(.rect)
+                    }
+                    .accessibilityLabel(translatesSentences ? "Hide sentence translation" : "Translate sentence")
+                }
+            }
+            .font(.subheadline)
+            .contentShape(.rect)
+            .highPriorityGesture(swipe(fromText: false))
+            if showsMeaning {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
-                        if translatesSentences { SentenceTranslation(sentence: word.sentence) }
+                        if translatesSentences { SentenceTranslation(sentence: word.sentence).id(word.sentence) }
+                        if showsJapanese, let japanese { Text(japanese).font(.body) }
                         if let entries {
                             if entries.isEmpty { Text("No dictionary entry").foregroundStyle(.secondary) }
                             ForEach(entries.prefix(4)) { entry in
@@ -98,10 +98,9 @@ struct WordCard: View {
                 .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top <= 1 } action: { isAtTop = $1 }
                 .simultaneousGesture(swipe(fromText: true))
             }
-            if test == .verdict { verdict }
         }
         .padding(18)
-        .frame(height: 270)
+        .frame(height: showsMeaning ? 330 : nil)
         .background {
             RoundedRectangle(cornerRadius: 28)
                 .fill(Color(.secondarySystemGroupedBackground))
@@ -113,36 +112,18 @@ struct WordCard: View {
         .offset(y: drag)
         .accessibilityAction(.escape, onClose)
         .task {
+            if word.surface.containsKanji {
+                alternatives = await TextAnalyzer.shared.alternatives(lemma: word.lemma, reading: word.lemmaReading)
+                    .filter { FuriganaAligner.inflect(lemma: word.lemma, reading: $0, surface: word.surface) != nil }
+            }
             entries = await TextAnalyzer.shared.lookup(lemma: word.lemma, surface: word.surface, reading: word.reading,
                                                           wordClass: word.wordClass)
-        }
-    }
-
-    private var question: some View {
-        VStack(alignment: .leading) {
-            Text(word.sentence).font(.callout).foregroundStyle(.secondary).lineLimit(3)
-            Spacer()
-            Button {
-                test = .verdict
-                session.endTest(word)
-            } label: { Text("Show answer").frame(maxWidth: .infinity) }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-        }
-    }
-
-    private var verdict: some View {
-        HStack(spacing: 12) {
-            Button {
-                session.setKnown(false, word, in: context)
-                test = nil
-            } label: { Text("Forgot").frame(maxWidth: .infinity) }
-                .buttonStyle(.bordered)
-            Button {
-                session.confirm(word, in: context)
-                onClose()
-            } label: { Text("Still know it").frame(maxWidth: .infinity) }
-                .buttonStyle(.borderedProminent)
+            japanese = await TextAnalyzer.shared.japanese(lemma: word.lemma, reading: headReading)
+            let meaning = entries?.first?.senses.prefix(2).map { $0.gloss.prefix(3).joined(separator: "; ") }.joined(separator: "\n") ?? ""
+            // The first tap of a double tap opens the card for a moment; zooming isn't looking a word up.
+            guard (try? await Task.sleep(for: .milliseconds(400))) != nil else { return }
+            session.lookedUp(word, in: context)
+            session.describe(word, meaning: meaning, japanese: japanese, in: context)
         }
     }
 
@@ -177,22 +158,40 @@ struct WordCard: View {
         }
     }
 
-    private var headReading: String {
-        word.surface == word.lemma ? word.reading : entries?.first?.reading ?? " "
+    private var headReading: String { word.surface == word.lemma ? word.reading : word.lemmaReading }
+
+    /// One tap fixes a wrong reading, here and on later pages.
+    private var otherReadings: some View {
+        // As many as fit. Not a scroll view, which would swallow the swipe that closes the card.
+        ViewThatFits(in: .horizontal) {
+            ForEach((0...alternatives.count).reversed(), id: \.self) { count in
+                HStack(spacing: 8) {
+                    ForEach(alternatives.prefix(count), id: \.self) { reading in
+                        Button(reading) { correct(to: reading) }.accessibilityLabel("Read as \(reading)")
+                    }
+                    Button("Other…") { asksForReading = true }.accessibilityLabel("Type the right reading")
+                }
+                .fixedSize()
+            }
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.capsule)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(.rect)
+        .highPriorityGesture(swipe(fromText: false))
+        .alert("How is \(word.lemma) read?", isPresented: $asksForReading) {
+            TextField("ひらがな", text: $typedReading)
+            Button("Cancel", role: .cancel) {}
+            Button("Save") {
+                let typed = typedReading.trimmingCharacters(in: .whitespaces).hiragana
+                // Must be kana, and fit around the kana in the word itself.
+                if !typed.isEmpty, typed.allSatisfy(\.isKana),
+                   FuriganaAligner.inflect(lemma: word.lemma, reading: typed, surface: word.surface) != nil { correct(to: typed) }
+            }
+        }
     }
 
-    private var savedReading: String { headReading.trimmingCharacters(in: .whitespaces) }
-
-    /// 角 (かど) and 角 (つの) are different words, so the spelling alone isn't enough.
-    private var saved: [SavedWord] { sameSpelling.filter { $0.reading == savedReading } }
-
-    private func toggleSaved() {
-        if saved.isEmpty {
-            let meaning = entries?.first?.senses.prefix(3).map { $0.gloss.joined(separator: "; ") }.joined(separator: "\n") ?? ""
-            context.insert(SavedWord(term: word.lemma, reading: savedReading,
-                                     meaning: meaning, sentence: word.sentence))
-        } else {
-            saved.forEach(context.delete)
-        }
+    private func correct(to reading: String) {
+        Task { await session.correct(word, to: reading, in: context) }
     }
 }

@@ -69,7 +69,7 @@ struct InkAligner {
 
     /// How far the print leans at a point, as the tangent of the angle away from square. A page shot
     /// from the side is skewed, and furigana set square beside it looks crooked.
-    func slant(of lines: [TextLine]) -> (CGPoint) -> CGFloat {
+    func slant(of lines: [TextLine]) -> @Sendable (CGPoint) -> CGFloat {
         let size = CGFloat(max(width, height))
         var patches: [(x: CGFloat, y: CGFloat, scores: [CGFloat])] = []
         for line in lines {
@@ -112,7 +112,7 @@ struct InkAligner {
         }
         // Square-on pages always gain a hair from some tiny lean; that is noise, so keep them square.
         guard top > agreement(0, 0, 0) * 1.015 else { return { _ in 0 } }
-        return { p in
+        return { [best] p in
             min(max(best.a + best.b * (p.x / size - 0.5) + best.c * (p.y / size - 0.5), -0.4), 0.4)
         }
     }

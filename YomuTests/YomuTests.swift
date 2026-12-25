@@ -43,6 +43,17 @@ final class AnalyzerTests: XCTestCase {
             XCTAssertEqual(words.first { $0.surface == surface }?.reading, reading)
         }
     }
+    /// Runs of kanji are read whole, then cut into as few words as possible.
+    func testKanjiRuns() async {
+        for (text, expected) in [("この本の主目的は", "主目的/しゅもくてき"), ("主産業は漁業だ", "主産業/しゅさんぎょう"), ("副次的な効果", "副次的/ふくじてき"),
+                                 ("反社会的な行為", "反社会的/はんしゃかいてき"), ("今日本屋へ行った", "本屋/ほんや"), ("今日本屋へ行った", "今日/きょう"),
+                                 ("二十五年前の話", "前/まえ"), ("東京都知事が話した", "都知事/とちじ"), ("外国人が来た", "外国人/がいこくじん")] {
+            let words = await TextAnalyzer.shared.words(in: text).map { $0.surface + "/" + $0.reading }
+            XCTAssertTrue(words.contains(expected), "\(text): \(words)")
+        }
+        let entries = await TextAnalyzer.shared.lookup(lemma: "主産業", surface: "主産業", reading: "しゅさんぎょう", wordClass: .noun)
+        XCTAssertEqual(entries.first?.headword, "産業")
+    }
     func testEverydayReadingsAreLeftAlone() async {
         for (surface, reading) in ["今日": "きょう", "私": "わたし", "上手": "じょうず", "日本": "にほん"] {
             let words = await TextAnalyzer.shared.words(in: "\(surface)は")
@@ -133,6 +144,18 @@ final class LayoutTests: XCTestCase {
     }
     func testSentence() {
         XCTAssertEqual(PageLayout.sentence(in: Array("一つ。二つ目！三つ"), around: 3..<5), "二つ目！")
+    }
+    func testPhrase() {
+        let text = Array("前の文。彼は朝早く家を出て、駅までの長い道を歩きながら、昨日の会議で言えなかったことを思い出し、ひとりで憂鬱な顔をしていた。次の文。")
+        func phrase(_ word: String, _ limit: Int) -> String {
+            let start = String(text).distance(from: String(text).startIndex, to: String(text).range(of: word)!.lowerBound)
+            return PageLayout.phrase(in: text, around: start..<start + word.count, limit: limit)
+        }
+        XCTAssertEqual(phrase("前", 40), "前の文。")
+        XCTAssertEqual(phrase("朝早く", 40), "彼は朝早く家を出て、駅までの長い道を歩きながら、")
+        XCTAssertEqual(phrase("憂鬱", 20), "ひとりで憂鬱な顔をしていた。")
+        XCTAssertEqual(phrase("会議", 10), "昨日の会議で言えな…")
+        XCTAssertEqual(phrase("次", 40), "次の文。")
     }
 }
 
@@ -428,24 +451,19 @@ final class PageReaderTests: XCTestCase {
     }
 }
 
-final class SavedWordTests: XCTestCase {
-    func testReviewSchedule() {
-        let word = SavedWord(term: "猫", reading: "ねこ", meaning: "cat", sentence: "")
-        let day = 86_400.0, start = word.dueAt
-        word.review(remembered: true, now: start); XCTAssertEqual(word.dueAt, start + day)
-        // Practising again before it is due changes nothing.
-        word.review(remembered: true, now: start); XCTAssertEqual(word.dueAt, start + day)
-        XCTAssertEqual(word.streak, 1)
-        word.review(remembered: true, now: start + day); XCTAssertEqual(word.dueAt, start + 4 * day)
-        word.review(remembered: false, now: start + 2 * day); XCTAssertEqual(word.dueAt, start + 2 * day)
-        XCTAssertEqual(word.streak, 0)
-    }
-}
-
 @MainActor
-final class KnownWordTests: XCTestCase {
+final class WordListTests: XCTestCase {
     private func word(_ surface: String, _ lemma: String, _ reading: String) -> PageWord {
         PageWord(id: 0, surface: surface, lemma: lemma, reading: reading, sentence: "", boxes: [], ruby: [])
+    }
+    private func memory() throws -> ModelContainer {
+        try ModelContainer(for: Schema(YomuApp.models), configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+    }
+    private func open(_ image: CGImage, _ context: ModelContext, level: KanjiLevel = .none) async -> PageSession {
+        let page = PageSession(image: image)
+        await page.read(knownFrom: context)
+        page.setLevel(level)
+        return page
     }
 
     func testKeyFollowsTheWordNotItsInflection() {
@@ -454,52 +472,222 @@ final class KnownWordTests: XCTestCase {
         XCTAssertNotEqual(word("辛く", "辛い", "つらく").knownKey, word("辛く", "辛い", "からく").knownKey)
         XCTAssertEqual(word("泣い", "泣く", "ない").lemmaReading, "なく")
         XCTAssertEqual(word("食べ始め", "食べ始める", "たべはじめ").lemmaReading, "たべはじめる")
+        XCTAssertEqual(word("来", "来る", "き").lemmaReading, "くる")
+        XCTAssertEqual(word("来", "来る", "き").knownKey, word("来る", "来る", "くる").knownKey)
+        XCTAssertEqual(word("出来", "出来る", "でき").lemmaReading, "できる")
+        XCTAssertEqual(LookedUpWord.key(term: "泣く", reading: "なく"), word("泣い", "泣く", "ない").knownKey)
     }
 
-    /// Checked off on one page → no test there, a test on the next, none after forgetting it.
-    func testKnownAcrossPages() async throws {
-        let container = try ModelContainer(for: SavedWord.self, KnownWord.self,
-                                           configurations: ModelConfiguration(isStoredInMemoryOnly: true))
-        let context = container.mainContext
+    /// Opened → on the study list, once. Marked known → bare from then on, until moved back.
+    func testOpeningAWordAddsItToTheList() async throws {
+        let container = try memory(), context = container.mainContext
         let image = try XCTUnwrap(SamplePage.render(vertical: true))
-        func open() async throws -> (PageSession, PageWord) {
-            let page = PageSession(image: image)
-            await page.read(knownFrom: context)
-            return (page, try XCTUnwrap(page.kanjiWords.first { $0.lemma == "人間" }))
-        }
-        let (first, a) = try await open()
-        first.setKnown(true, a, in: context)
-        XCTAssertTrue(first.isKnown(a))
-        XCTAssertFalse(first.isTest(a))
-        XCTAssertEqual(first.knownIDs.count, 2)   // 人間 appears twice on the page
+        let page = await open(image, context), human = try XCTUnwrap(page.words.first { $0.lemma == "人間" })
+        page.lookedUp(human, in: context)
+        page.lookedUp(human, in: context)
+        page.describe(human, meaning: "human", japanese: "ひと", in: context)
+        page.lookedUp(try XCTUnwrap(page.words.first { !$0.surface.containsKanji }), in: context)   // kana is never added
+        let stored = try context.fetch(FetchDescriptor<LookedUpWord>())
+        XCTAssertEqual(stored.map(\.term), ["人間"])
+        XCTAssertEqual(stored[0].reading, "にんげん")
+        XCTAssertEqual(stored[0].phrase, "吾輩はここで始めて人間というものを見た。")
+        XCTAssertEqual(stored[0].meaning, "human")
+        XCTAssertFalse(page.isKnown(human))
+        XCTAssertTrue(page.knownIDs.isEmpty)
 
-        let (second, b) = try await open()
-        XCTAssertTrue(second.isTest(b))
-        second.endTest(b)
-        second.confirm(b, in: context)
-        XCTAssertFalse(second.isTest(b))
-        XCTAssertTrue(second.isKnown(b))
-
-        let (third, c) = try await open()
-        XCTAssertTrue(third.isKnown(c))
-        XCTAssertFalse(third.isTest(c))   // confirmed a moment ago
-        let stored = try XCTUnwrap(context.fetch(FetchDescriptor<KnownWord>()).first)
-        XCTAssertTrue(stored.isDue(at: stored.confirmedAt + 86_400))
-        third.setKnown(false, c, in: context)
-        let (fourth, d) = try await open()
-        XCTAssertFalse(fourth.isKnown(d))
+        page.setKnown(true, human, in: context)
+        XCTAssertEqual(page.knownIDs.count, 2)   // 人間 appears twice on the page
+        let next = await open(image, context)
+        XCTAssertTrue(next.isKnown(human))
+        next.lookedUp(human, in: context)        // opening it again doesn't undo that
+        XCTAssertTrue(next.isKnown(human))
+        next.setKnown(false, human, in: context)
+        XCTAssertTrue(next.knownIDs.isEmpty)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<LookedUpWord>()), 1)
     }
 
-    /// Updating the app must not lose words saved before this feature existed.
-    func testOldSavedWordsSurvive() throws {
+    /// Words within the level go bare; opening one brings its furigana back for good.
+    func testLevelAndLookups() async throws {
+        let container = try memory(), context = container.mainContext
+        let image = try XCTUnwrap(SamplePage.render(vertical: true))
+        let page = await open(image, context, level: .grade2)
+        let human = try XCTUnwrap(page.words.first { $0.surface == "人間" }), cat = try XCTUnwrap(page.words.first { $0.surface == "猫" })
+        XCTAssertTrue(page.knownIDs.contains(human.id))
+        XCTAssertFalse(page.knownIDs.contains(cat.id))
+        page.lookedUp(human, in: context)
+        XCTAssertFalse(page.knownIDs.contains(human.id))
+        let next = await open(image, context, level: .grade2)
+        XCTAssertFalse(next.knownIDs.contains(human.id))
+    }
+
+    /// The page and later ones get the right reading, and the wrong one leaves the list.
+    func testFixingAReading() async throws {
+        let container = try memory(), context = container.mainContext
+        let image = try XCTUnwrap(SamplePage.render(vertical: true))
+        let page = await open(image, context), name = try XCTUnwrap(page.words.first { $0.surface == "名前" })
+        page.selection = name
+        page.lookedUp(name, in: context)
+        await page.correct(name, to: "めいぜん", in: context)   // a slip, then the one meant
+        await page.correct(try XCTUnwrap(page.selection), to: "なまい", in: context)
+        let fixed = try XCTUnwrap(page.selection)
+        XCTAssertEqual(fixed.reading, "なまい")
+        XCTAssertEqual(fixed.ruby.map(\.text).joined(), "なまい")
+        page.lookedUp(fixed, in: context)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<LookedUpWord>()).map(\.reading), ["なまい"])
+        let next = await open(image, context)
+        XCTAssertEqual(next.words.first { $0.surface == "名前" }?.reading, "なまい")
+        await TextAnalyzer.shared.setCorrections([])
+    }
+
+    /// Updating the app moves the words from the older lists into the new one, losing none.
+    func testOldWordsAreAdopted() throws {
         let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).store")
         try {
-            let old = try ModelContainer(for: SavedWord.self, configurations: ModelConfiguration(url: url))
+            let old = try ModelContainer(for: SavedWord.self, KnownWord.self, configurations: ModelConfiguration(url: url))
             let context = ModelContext(old)
-            context.insert(SavedWord(term: "猫", reading: "ねこ", meaning: "cat", sentence: ""))
+            context.insert(SavedWord(term: "猫", reading: "ねこ", meaning: "cat", sentence: "猫がいる。"))
+            context.insert(SavedWord(term: "泣く", reading: "なく", meaning: "to cry", sentence: ""))
+            context.insert(KnownWord(key: "泣く|な", term: "泣く", reading: "なく"))
+            context.insert(KnownWord(key: "角|かど", term: "角", reading: "かど"))
             try context.save()
         }()
-        let new = try ModelContainer(for: SavedWord.self, KnownWord.self, configurations: ModelConfiguration(url: url))
-        XCTAssertEqual(try ModelContext(new).fetch(FetchDescriptor<SavedWord>()).map(\.term), ["猫"])
+        let new = try ModelContainer(for: Schema(YomuApp.models), configurations: ModelConfiguration(url: url))
+        let context = ModelContext(new)
+        context.insert(ShownWord(key: "食べる|た"))
+        for _ in 0..<2 {   // a second launch changes nothing
+            LookedUpWord.adoptOldWords(in: context)
+            let words = Dictionary(uniqueKeysWithValues: try context.fetch(FetchDescriptor<LookedUpWord>()).map { ($0.key, $0) })
+            XCTAssertEqual(words.mapValues(\.isKnown), ["猫|ねこ": false, "泣く|な": true, "角|かど": true, "食べる|た": false])
+            XCTAssertEqual(words["猫|ねこ"]?.phrase, "猫がいる。")
+            XCTAssertEqual(words["泣く|な"]?.meaning, "to cry")
+            XCTAssertEqual(words["食べる|た"]?.reading, "たべる")
+        }
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<SavedWord>()) + context.fetchCount(FetchDescriptor<KnownWord>())
+            + context.fetchCount(FetchDescriptor<ShownWord>()), 0)
+    }
+
+    func testJapaneseDefinitions() async {
+        for (term, reading, part) in [("憂鬱", "ゆううつ", "心"), ("泣く", "なく", "涙"), ("角", "つの", "頭"), ("角", "かど", "尖")] {
+            let text = await TextAnalyzer.shared.japanese(lemma: term, reading: reading)
+            XCTAssertEqual(text?.contains(part), true, "\(term) \(text ?? "none")")
+        }
+        for (term, reading, wrong) in [("金", "かね", "金属"), ("生物", "なまもの", "科学"), ("電車", "でんしゃ", "のうち")] {
+            let text = await TextAnalyzer.shared.japanese(lemma: term, reading: reading) ?? ""
+            XCTAssertFalse(text.contains(wrong), text)
+        }
+        let none = await TextAnalyzer.shared.japanese(lemma: "角", reading: "ねこ")
+        XCTAssertNil(none)
+    }
+}
+
+/// Which words count as readable at each school grade.
+final class KanjiLevelTests: XCTestCase {
+    func testLevels() {
+        let store = DictionaryStore()!
+        for (surface, reading, level) in [("山", "やま", 1), ("学校", "がっこう", 1), ("食べ", "たべ", 2), ("取引", "とりひき", 3),
+                                          ("人々", "ひとびと", 1), ("受付", "うけつけ", 4), ("憂鬱", "ゆううつ", 8), ("大人", "おとな", 8),
+                                          ("今日", "きょう", 8), ("薔薇", "ばら", 9), ("ねこ", "ねこ", 0), ("山", "", 9)] {
+            XCTAssertEqual(store.level(of: surface, reading: reading), level, "\(surface) \(reading)")
+        }
+    }
+}
+
+final class ContextReadingTests: XCTestCase {
+    func testContextPicksTheReading() async {
+        for (text, surface, reading) in [("鹿の角は毎年生え変わる。", "角", "つの"), ("角を曲がると駅が見えた。", "角", "かど"),
+                                         ("このカレーは辛い。", "辛い", "からい"), ("別れが辛い。", "辛い", "つらい"),
+                                         ("人気のない夜道を歩いた。", "人気", "ひとけ"), ("彼は人気のある歌手だ。", "人気", "にんき"),
+                                         ("市場で魚を買った。", "市場", "いちば"), ("金がなくて困っている。", "金", "かね"), ("朝早く市場へ仕入れに行く。", "市場", "いちば"),
+                                         ("その後は静かだった。", "その後", "そのご"),
+                                         ("銀行に金を預けた。", "金", "かね"), ("興味を失って辛い。", "辛い", "つらい"),
+                                         ("この歌手は人気がない。", "人気", "にんき"), ("人気のない歌手だ。", "人気", "にんき"),
+                                         ("廃墟には人気がなかった。", "人気", "ひとけ"), ("この表から分かるように", "表", "ひょう")] {
+            let words = await TextAnalyzer.shared.words(in: text)
+            XCTAssertEqual(words.first { $0.surface == surface }?.reading, reading, text)
+        }
+    }
+
+    func testCorrectionsNeedEnoughEvidence() {
+        let now = Date.now, old = now.addingTimeInterval(-90_000)
+        func fix(_ reading: String, _ near: [String], _ date: Date) -> Correction { .init(lemma: "角", reading: reading, neighbours: near, date: date) }
+        XCTAssertEqual(Correction.reading(from: [fix("つの", ["鹿"], now)], neighbours: ["駅"], now: now), "つの")
+        XCTAssertNil(Correction.reading(from: [fix("つの", ["鹿"], old)], neighbours: ["駅"], now: now))
+        XCTAssertEqual(Correction.reading(from: [fix("つの", ["鹿"], old)], neighbours: ["鹿"], now: now), "つの")
+        XCTAssertEqual(Correction.reading(from: [fix("つの", ["鹿"], old), fix("つの", ["牛"], old)], neighbours: ["駅"], now: now), "つの")
+        XCTAssertNil(Correction.reading(from: [fix("つの", ["鹿"], now), fix("かど", ["家"], now)], neighbours: ["駅"], now: now))
+    }
+
+    func testInflectingAnotherReading() {
+        XCTAssertEqual(FuriganaAligner.inflect(lemma: "辛い", reading: "からい", surface: "辛く"), "からく")
+        XCTAssertEqual(FuriganaAligner.inflect(lemma: "角", reading: "つの", surface: "角"), "つの")
+        XCTAssertNil(FuriganaAligner.inflect(lemma: "辛い", reading: "から", surface: "辛く"))
+        XCTAssertNil(FuriganaAligner.inflect(lemma: "来る", reading: "くる", surface: "来た"))
+    }
+}
+
+/// The closer second look at a page.
+final class RereadTests: XCTestCase {
+    private func line(_ text: String, x: CGFloat) -> TextLine {
+        TextLine(characters: Array(text), quads: text.indices.enumerated().map { n, _ in
+            let y = 100 + CGFloat(n) * 50
+            return Quad(topLeft: .init(x: x + 50, y: y), topRight: .init(x: x + 50, y: y + 50), bottomRight: .init(x: x, y: y + 50), bottomLeft: .init(x: x, y: y))
+        })
+    }
+    func testOnlyTheSameWholeLineIsReplaced() {
+        let old = [line("鬱着とした森の奥", x: 500)]
+        XCTAssertEqual(PageLayout.improved(old, with: [line("鬱蒼とした森の奥", x: 505)]).map(\.text), ["鬱蒼とした森の奥"])
+        XCTAssertEqual(PageLayout.improved(old, with: [line("鬱蒼とした", x: 505)]), old)          // cut short
+        XCTAssertEqual(PageLayout.improved(old, with: [line("全然違う文字列だ", x: 505)]), old)     // other text
+        XCTAssertEqual(PageLayout.improved(old, with: [line("鬱蒼とした森の奥", x: 400)]), old)     // next line over
+    }
+
+    /// Where the two readings differ, the one that makes words wins; clear look-alikes are put right.
+    func testMisreadKanjiAreSettledByTheDictionary() async {
+        func settle(_ a: String, _ b: String) async -> String {
+            await MisreadFixer.settle([line(a, x: 500)], [line(b, x: 500)]) { await TextAnalyzer.shared.strain(of: $0) }[0].text
+        }
+        for (first, second, expected) in [("この本の主目的は", "この本の主日的は", "この本の主目的は"), ("鬱着とした森の奥", "鬱蒼とした森の奥", "鬱蒼とした森の奥"),
+                                          ("この本の主日的は", "この本の主日的は", "この本の主目的は"),
+                                          ("この本の主目的は読者を", "この本の主目は読者を", "この本の主目的は読者を"),
+                                          ("その日の天気は", "その日の天気は", "その日の天気は"), ("人口が増えた", "人口が増えた", "人口が増えた"),
+                                          ("入口に立つ人", "入口に立つ人", "入口に立つ人"), ("目を閉じた", "目を閉じた", "目を閉じた")] {
+            let text = await settle(first, second)
+            XCTAssertEqual(text, expected)
+        }
+    }
+
+    func testHalvesAreJoined() throws {
+        func part(_ text: String, from n: Int) -> TextLine {
+            let whole = line(String(repeating: "間", count: n) + text, x: 500)
+            return TextLine(characters: Array(whole.characters[n...]), quads: Array(whole.quads[n...]))
+        }
+        // 主目｜的 cut at the edge of the first half; 口 is a damaged character at the edge of the second.
+        let joined = try XCTUnwrap(PageLayout.join(part("この本の主目的は読口", from: 0), part("口主目的は読者を助ける", from: 3)))
+        XCTAssertEqual(joined.text, "この本の主目的は読者を助ける")
+        XCTAssertEqual(joined.quads.count, joined.characters.count)
+        XCTAssertNil(PageLayout.join(part("この本の主", from: 0), part("全然違う話", from: 3)))
+    }
+
+    /// Hiding a word frees the room beside it and leaves every other space alone.
+    func testHiddenWordsReleaseTheirSpace() {
+        func ruby(_ y: CGFloat) -> PageWord.Ruby {
+            .init(text: "か", quad: line("角", x: 500).moved(by: CGPoint(x: 0, y: y)).quads[0], em: 50, spaceBefore: 7, spaceAfter: 7)
+        }
+        var words = (0..<4).map { PageWord(id: $0, surface: "角", lemma: "角", reading: "か", sentence: "", boxes: [], ruby: [ruby(CGFloat($0) * 100)]) }
+        PageLayout.releaseSpaces(&words, hiding: [1])
+        XCTAssertEqual(words.map { $0.ruby[0].spaceBefore }, [7, 7, 150, 7])
+        XCTAssertEqual(words.map { $0.ruby[0].spaceAfter }, [150, 7, 7, 7])
+    }
+
+    /// Small, dense print: the second look must beat the first.
+    func testRereadingSmallPrint() async throws {
+        let text = String(repeating: "憂鬱な顔をした侍が、薔薇の花を抱えて黙然と立っていた。曖昧な返事を繰り返す被疑者に、検察官は苛立ちを隠せなかった。鑑識の結果、凶器には複数の指紋が残されていた。", count: 2)
+        let small = try XCTUnwrap(SamplePage.render(vertical: true, width: 1800, height: 2400, lineSpacing: 26, text: text, fontSize: 34))
+        func errors(_ p: PageReader.Print) -> Int {
+            Array(p.lines.map(\.text).joined()).difference(from: Array(text)).count
+        }
+        let first = try await PageReader.print(in: small), second = try await PageReader.reread(small, first)
+        print("REREAD errors", errors(first), "->", errors(second), "of", text.count)
+        XCTAssertLessThanOrEqual(errors(second), errors(first))
     }
 }

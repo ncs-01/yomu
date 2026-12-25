@@ -11,9 +11,12 @@ struct YomuApp: App {
     private static let isTesting = false
     #endif
 
+    static let models: [any PersistentModel.Type] = [LookedUpWord.self, ReadingCorrection.self,
+                                                    SavedWord.self, KnownWord.self, ShownWord.self]
+
     var body: some Scene {
         WindowGroup { RootView() }
-            .modelContainer(for: [SavedWord.self, KnownWord.self], inMemory: Self.isTesting)
+            .modelContainer(for: Self.models, inMemory: Self.isTesting)
     }
 }
 
@@ -21,6 +24,7 @@ struct RootView: View {
     @State private var camera = CameraModel()
     @State private var page: PageSession?
     @State private var showsVocabulary = false
+    @Environment(\.modelContext) private var context
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -34,6 +38,8 @@ struct RootView: View {
             }
         }
         .sheet(isPresented: $showsVocabulary) { VocabularyScreen() }
+        .onAppear { LookedUpWord.adoptOldWords(in: context) }
+        .task { await ReadingCorrection.load(from: context) }
         .task {
             await camera.start()
             // After the preview is up, so it never competes with it.

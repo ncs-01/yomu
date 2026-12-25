@@ -4,7 +4,9 @@ import CoreGraphics
 /// line" rule can be tested without drawing anything.
 struct RubyGeometry: Equatable {
     static let sizes = 0.4...1.0
-    static let defaultSize = 0.65
+    static let defaultSize = 0.8
+    /// Smallest comfortable furigana on screen, in points.
+    static let legible: CGFloat = 10
 
     let fontSize: CGFloat
     /// Condensing along the text, 1 = natural width.
@@ -18,13 +20,17 @@ struct RubyGeometry: Equatable {
     ///   - size: the reader's setting, as a fraction of the printed character size.
     ///   - scale: points per image pixel.
     ///   - minimum: print smaller than this on screen still gets furigana sized for it.
+    ///   - legible: never smaller than this for lack of space between lines, as long as that covers only
+    ///     the edge of the next line. The rest of the print stays clear.
     ///   - allowsOverlap: use the size asked for even if it covers part of the next line.
-    init(_ ruby: PageWord.Ruby, size: Double, scale: CGFloat, minimum: CGFloat = 14, allowsOverlap: Bool = false) {
+    init(_ ruby: PageWord.Ruby, size: Double, scale: CGFloat, minimum: CGFloat = 14, legible: CGFloat = 0, allowsOverlap: Bool = false) {
         let em = ruby.em * scale, length = ruby.quad.length * scale
         // Small print gets a minimum size on screen, but the free space between lines wins
         // unless the reader chose otherwise.
         let wanted = max(em, minimum) * size
-        var font = max(allowsOverlap ? wanted : min(wanted, ruby.room * scale * 0.88), em * 0.25)
+        let room = ruby.room * scale
+        let fitting = max(room * 0.95, min(legible, room + em * 0.12))
+        var font = max(allowsOverlap ? wanted : min(wanted, fitting), em * 0.25)
 
         // A long reading may lean over neighbouring kana, up to halfway to the next reading.
         let before = min(ruby.spaceBefore * scale / 2 - font * 0.06, font * 0.75)

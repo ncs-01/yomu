@@ -52,6 +52,13 @@ struct TextLine: Equatable, Sendable {
         guard !widths.isEmpty else { return box.thickness * 0.8 }
         return min(widths.reduce(0, +) / CGFloat(widths.count), box.thickness)
     }
+
+    func moved(by d: CGPoint) -> TextLine {
+        func move(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x + d.x, y: p.y + d.y) }
+        return TextLine(characters: characters, quads: quads.map {
+            Quad(topLeft: move($0.topLeft), topRight: move($0.topRight), bottomRight: move($0.bottomRight), bottomLeft: move($0.bottomLeft))
+        })
+    }
 }
 
 struct PageWord: Identifiable, Equatable, Sendable {
@@ -75,12 +82,111 @@ struct PageWord: Identifiable, Equatable, Sendable {
     var wordClass = WordClass.other
     /// The sentence the word was found in.
     let sentence: String
+    /// The sentence, or the part around the word if it is long.
+    var phrase = ""
     /// One box per line the word touches; words often wrap across lines in books.
     let boxes: [Quad]
     var ruby: [Ruby]
+    /// School grade needed to read it; see `KanjiLevel`.
+    var level = KanjiLevel.beyond
+    var neighbours: [String] = []
 }
 
 enum PageLayout {
+    /// Runs of up to four neighbouring lines, small enough for Vision to read at full detail.
+    static func strips(_ lines: [TextLine]) -> [[TextLine]] {
+        var result: [[TextLine]] = []
+        for line in lines {
+            if let strip = result.last, strip.count < 4, let last = strip.last, last.isVertical == line.isVertical,
+               abs(last.box.offset(from: last.box.center, to: line.box.center).across) < max(last.pitch, line.pitch) * 4 {
+                result[result.count - 1].append(line)
+            } else {
+                result.append([line])
+            }
+        }
+        return result
+    }
+
+    /// The strip with a margin: a character past the line ends, in case one was missed there, but
+    /// not so far sideways that the next line shows.
+    static func area(of strip: [TextLine]) -> CGRect {
+        strip.map { line in
+            let bounds = line.quads.map(\.bounds).reduce(CGRect.null) { $0.union($1) }
+            let along = line.pitch, across = line.pitch * 0.35
+            return bounds.insetBy(dx: line.isVertical ? -across : -along, dy: line.isVertical ? -along : -across)
+        }.reduce(CGRect.null) { $0.union($1) }
+    }
+
+    /// Small print on long lines still loses strokes in a full-length strip, so it is read in two
+    /// halves. They share five characters, to be joined by. Nil if the print is big enough.
+    static func halves(of strip: [TextLine]) -> (CGRect, CGRect)? {
+        guard let em = strip.map(\.pitch).max(), em < 50, let longest = strip.map(\.box.length).max(), longest > em * 24 else { return nil }
+        let area = area(of: strip), overlap = em * 5
+        if strip[0].isVertical {
+            let half = (area.height + overlap) / 2
+            return (CGRect(x: area.minX, y: area.minY, width: area.width, height: half),
+                    CGRect(x: area.minX, y: area.maxY - half, width: area.width, height: half))
+        }
+        let half = (area.width + overlap) / 2
+        return (CGRect(x: area.minX, y: area.minY, width: half, height: area.height),
+                CGRect(x: area.maxX - half, y: area.minY, width: half, height: area.height))
+    }
+
+    /// Puts half lines back together. Nil unless every line comes out whole.
+    static func joined(_ strip: [TextLine], starts: [TextLine], ends: [TextLine]) -> [TextLine]? {
+        var result: [TextLine] = []
+        for line in strip {
+            let em = line.pitch, box = line.box
+            func beside(_ other: TextLine) -> Bool {
+                other.isVertical == line.isVertical && abs(box.offset(from: box.center, to: other.box.center).across) < em * 0.6
+            }
+            let start = starts.first { beside($0) && abs(box.offset(from: box.topLeft, to: $0.box.topLeft).along) < em * 1.6 }
+            let end = ends.first { beside($0) && abs(box.offset(from: box.topRight, to: $0.box.topRight).along) < em * 1.6 }
+            if let start, abs(box.offset(from: box.topRight, to: start.box.topRight).along) < em * 1.6 {
+                result.append(start)   // a short line, all in the first half
+            } else if let start, let end, let whole = join(start, end) {
+                result.append(whole)
+            } else { return nil }
+        }
+        return result
+    }
+
+    /// Joins two overlapping readings of a line where their texts agree. The characters nearest the
+    /// cuts may be damaged, so a few of them may be dropped.
+    static func join(_ a: TextLine, _ b: TextLine) -> TextLine? {
+        for dropped in 0..<6 {
+            for tail in 0...min(dropped, 3) where dropped - tail <= 3 {
+                let head = dropped - tail
+                for shared in stride(from: 8, through: 2, by: -1) {
+                    guard a.characters.count > tail + shared, b.characters.count > head + shared else { continue }
+                    let end = a.characters.count - tail
+                    guard a.characters[(end - shared)..<end] == b.characters[head..<(head + shared)] else { continue }
+                    // The same characters could also occur twice; they must be in the same place.
+                    guard a.quads[end - 1].center.distance(to: b.quads[head + shared - 1].center) < a.pitch * 1.6 else { continue }
+                    return TextLine(characters: Array(a.characters[..<end] + b.characters[(head + shared)...]),
+                                    quads: Array(a.quads[..<end] + b.quads[(head + shared)...]))
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Swaps in the second reading of each line, if it is clearly the same line and all of it.
+    static func improved(_ strip: [TextLine], with again: [TextLine]) -> [TextLine] {
+        strip.map { line in
+            let em = line.pitch, box = line.box
+            let match = again.filter { other in
+                guard other.isVertical == line.isVertical else { return false }
+                let start = box.offset(from: box.topLeft, to: other.box.topLeft)
+                let end = box.offset(from: box.topRight, to: other.box.topRight)
+                return abs(start.across) < em * 0.5 && abs(end.across) < em * 0.5 && abs(start.along) < em * 1.6 && abs(end.along) < em * 1.6
+            }.max { $0.characters.count < $1.characters.count }
+            guard let match, match.characters.count * 10 >= line.characters.count * 9 else { return line }
+            let changes = match.characters.difference(from: line.characters)
+            return changes.insertions.count * 2 <= max(line.characters.count, 4) ? match : line
+        }
+    }
+
     /// Removes furigana already printed on the page: small, kana-only lines beside the text.
     static func removingPrintedRuby(_ lines: [TextLine]) -> [TextLine] {
         let sizes = lines.filter { $0.text.containsKanji }.map(\.box.thickness).sorted()
@@ -159,7 +265,9 @@ enum PageLayout {
             return PageWord(id: firstID + n, surface: word.surface, lemma: word.lemma, reading: word.reading,
                             wordClass: word.wordClass,
                             sentence: sentence(in: characters, around: word.range),
-                            boxes: pieces(word.range).map(\.quad), ruby: ruby)
+                            phrase: phrase(in: characters, around: word.range),
+                            boxes: pieces(word.range).map(\.quad), ruby: ruby,
+                            level: word.level, neighbours: word.neighbours)
         }
     }
 
@@ -170,19 +278,41 @@ enum PageLayout {
         let rooms = slots.map { room(for: words[$0.0].ruby[$0.1], lines: lines) }
         // One shared limit keeps sizes even across the page; tighter spots still get less.
         let known = rooms.compactMap { $0 }.sorted()
-        let typical = known.isEmpty ? nil : known[known.count / 4]
+        let typical = known.isEmpty ? nil : known[known.count / 2]
         for (slot, own) in zip(slots, rooms) {
             let em = words[slot.0].ruby[slot.1].em
             words[slot.0].ruby[slot.1].room = min(own ?? .infinity, typical ?? .infinity, em)
         }
 
         for (a, b) in zip(slots, slots.dropFirst()) {
-            let left = words[a.0].ruby[a.1], right = words[b.0].ruby[b.1]
-            let d = left.quad.offset(from: left.quad.topRight, to: right.quad.topLeft)
-            guard abs(d.across) < left.em * 0.6, d.along > -left.em * 0.5 else { continue }   // same line
-            words[a.0].ruby[a.1].spaceAfter = max(0, d.along)
-            words[b.0].ruby[b.1].spaceBefore = max(0, d.along)
+            guard let gap = space(words[a.0].ruby[a.1], words[b.0].ruby[b.1]) else { continue }
+            words[a.0].ruby[a.1].spaceAfter = gap
+            words[b.0].ruby[b.1].spaceBefore = gap
         }
+    }
+
+    /// Words without furigana leave room for the readings beside them. Other spaces stay as they are,
+    /// so what `keepSizes` settled holds.
+    static func releaseSpaces(_ words: inout [PageWord], hiding hidden: Set<Int>) {
+        let slots = words.indices.flatMap { w in words[w].ruby.indices.map { (w, $0) } }
+        var last: (Int, Int)?, skipped = false
+        for slot in slots {
+            if hidden.contains(words[slot.0].id) { skipped = true; continue }
+            if skipped {
+                let gap = last.flatMap { space(words[$0.0].ruby[$0.1], words[slot.0].ruby[slot.1]) } ?? CGFloat.infinity
+                if let last { words[last.0].ruby[last.1].spaceAfter = gap }
+                words[slot.0].ruby[slot.1].spaceBefore = gap
+            }
+            (last, skipped) = (slot, false)
+        }
+        if skipped, let last { words[last.0].ruby[last.1].spaceAfter = .infinity }
+    }
+
+    /// Space between two readings; nil if they aren't on the same line.
+    private static func space(_ left: PageWord.Ruby, _ right: PageWord.Ruby) -> CGFloat? {
+        let d = left.quad.offset(from: left.quad.topRight, to: right.quad.topLeft)
+        guard abs(d.across) < left.em * 0.6, d.along > -left.em * 0.5 else { return nil }
+        return max(0, d.along)
     }
 
     /// Live mode reads the same page again and again, and each reading measures it slightly differently.
@@ -234,11 +364,42 @@ enum PageLayout {
     }
 
     static func sentence(in text: [Character], around range: Range<Int>) -> String {
-        let enders: Set<Character> = ["。", "！", "？", "!", "?"]
+        trimmed(text[bounds(in: text, around: range, enders: "。！？!?")])
+    }
+
+    /// The sentence if it is short enough to take in at a glance, otherwise as many whole clauses
+    /// around the word as fit.
+    static func phrase(in text: [Character], around range: Range<Int>, limit: Int = 40) -> String {
+        let sentence = bounds(in: text, around: range, enders: "。！？!?")
+        if sentence.count <= limit { return trimmed(text[sentence]) }
+        var clause = bounds(in: text, around: range, enders: "。！？!?、")
+        guard clause.count <= limit else {
+            let room = max(0, limit - range.count) / 2
+            let part = max(clause.lowerBound, range.lowerBound - room)..<min(clause.upperBound, range.upperBound + room)
+            return (part.lowerBound > clause.lowerBound ? "…" : "") + trimmed(text[part]) + (part.upperBound < clause.upperBound ? "…" : "")
+        }
+        while true {
+            let after = clause.upperBound < sentence.upperBound
+                ? bounds(in: text, around: clause.upperBound..<clause.upperBound + 1, enders: "。！？!?、").upperBound : clause.upperBound
+            let before = clause.lowerBound > sentence.lowerBound
+                ? bounds(in: text, around: clause.lowerBound - 1..<clause.lowerBound, enders: "。！？!?、").lowerBound : clause.lowerBound
+            if after > clause.upperBound, after - clause.lowerBound <= limit {
+                clause = clause.lowerBound..<after
+            } else if before < clause.lowerBound, clause.upperBound - before <= limit {
+                clause = before..<clause.upperBound
+            } else { return trimmed(text[clause]) }
+        }
+    }
+
+    /// From after the previous ender to the next one, which is included.
+    private static func bounds(in text: [Character], around range: Range<Int>, enders: String) -> Range<Int> {
         let start = text[..<range.lowerBound].lastIndex(where: enders.contains).map { $0 + 1 } ?? 0
-        let end = text[range.upperBound...].firstIndex(where: enders.contains).map { $0 + 1 } ?? text.count
-        var slice = text[start..<end]
-        while let c = slice.first, c.isWhitespace || "」』）".contains(c) { slice.removeFirst() }
-        return String(slice)
+        let last = max(range.lowerBound, range.upperBound - 1)
+        let end = text[last...].firstIndex(where: enders.contains).map { $0 + 1 } ?? text.count
+        return start..<max(end, range.upperBound)
+    }
+
+    private static func trimmed(_ text: ArraySlice<Character>) -> String {
+        String(text.drop { $0.isWhitespace || "」』）".contains($0) })
     }
 }

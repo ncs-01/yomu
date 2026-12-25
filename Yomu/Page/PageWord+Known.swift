@@ -1,33 +1,10 @@
 import Foundation
-import SwiftData
-
-/// A kanji word the reader has checked off. It gets no furigana, and is tested on later pages.
-@Model
-final class KnownWord {
-    var key: String
-    var term: String
-    var reading: String
-    var createdAt = Date.now
-    /// When it was checked off or last confirmed.
-    var confirmedAt = Date.now
-    var timesConfirmed = 0
-
-    init(key: String, term: String, reading: String) {
-        self.key = key
-        self.term = term
-        self.reading = reading
-    }
-
-    /// Tested on the next page after being checked off, then less often each time it is confirmed.
-    func isDue(at now: Date = .now) -> Bool {
-        let days = [0, 1, 3, 7, 14, 30, 60][min(timesConfirmed, 6)]
-        return now >= confirmedAt.addingTimeInterval(Double(days) * 86_400)
-    }
-}
 
 extension PageWord {
+    /// As in the dictionary form.
     private var kanjiReadings: [String] {
-        FuriganaAligner.align(surface: surface, reading: reading).map(\.reading)
+        let readings = FuriganaAligner.align(surface: surface, reading: reading).map(\.reading)
+        return FuriganaAligner.isIrregular(lemma) && !readings.isEmpty ? readings.dropLast() + ["く"] : readings
     }
 
     var isKanjiWord: Bool { !ruby.isEmpty }
