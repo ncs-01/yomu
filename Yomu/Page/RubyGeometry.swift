@@ -17,10 +17,11 @@ struct RubyGeometry: Equatable {
     /// - Parameters:
     ///   - size: the reader's setting, as a fraction of the printed character size.
     ///   - scale: points per image pixel.
-    init(_ ruby: PageWord.Ruby, size: Double, scale: CGFloat) {
+    ///   - minimum: print smaller than this on screen still gets furigana sized for it.
+    init(_ ruby: PageWord.Ruby, size: Double, scale: CGFloat, minimum: CGFloat = 14) {
         let em = ruby.em * scale, length = ruby.quad.length * scale
         // Small print gets a minimum size on screen, but the free space between lines always wins.
-        let wanted = max(em, 14) * size
+        let wanted = max(em, minimum) * size
         var font = max(min(wanted, ruby.room * scale * 0.88), em * 0.25)
 
         // A long reading may lean over neighbouring kana, up to halfway to the next reading.

@@ -137,6 +137,14 @@ actor LiveReader {
         }
         misses = 0
         readings += 1
+        var words = words
+        if let anchor, mismatches < 2 {
+            let motion = pose * anchor.pose.inverse, old = anchor.size
+            PageLayout.keepSizes(of: anchor.words, in: &words) { p in
+                let q = motion * SIMD3(p.x / old.width, p.y / old.height, 1)
+                return CGPoint(x: q.x / q.z * size.width, y: q.y / q.z * size.height)
+            }
+        }
         // Shown only once a frame matches it, in case the camera has moved on since.
         mismatches = 2
         anchor = Anchor(id: readings, words: words, size: size, key: key.buffer, thumbnail: thumbnail,

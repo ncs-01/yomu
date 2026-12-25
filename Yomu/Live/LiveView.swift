@@ -89,7 +89,8 @@ final class LiveView: UIView {
             overlayLayer.sublayers?.forEach { $0.removeFromSuperlayer() }
             for word in overlay.words where !known.contains(word.knownKey) {
                 for ruby in word.ruby {
-                    let run = RubyLayer(ruby, size: rubySize, scale: scale)
+                    // No minimum: it would make the size depend on how close the camera was when reading.
+                    let run = RubyLayer(ruby, size: rubySize, scale: scale, minimum: 0)
                     run.contentsScale = max(traitCollection.displayScale, 2)
                     run.setNeedsDisplay()
                     overlayLayer.addSublayer(run)

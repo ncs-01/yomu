@@ -319,6 +319,27 @@ final class PageReaderTests: XCTestCase {
         XCTAssertEqual(count, 2)
     }
 
+    /// A new reading of the same page mustn't resize furigana that is already showing, unless the space
+    /// between the lines turns out to be clearly smaller.
+    func testRereadingKeepsSizes() async throws {
+        let page = try XCTUnwrap(SamplePage.render(vertical: true, width: 1512, height: 2016))
+        let words = try await PageReader.read(page)
+        func measured(_ factor: CGFloat) -> [PageWord] {
+            var result = words
+            for w in result.indices { for r in result[w].ruby.indices { result[w].ruby[r].room *= factor } }
+            return result
+        }
+        func sizes(_ words: [PageWord]) -> [CGFloat] {
+            words.flatMap(\.ruby).map { RubyGeometry($0, size: 1, scale: 1, minimum: 0).fontSize }
+        }
+        for (factor, isKept) in [(1.15, true), (0.88, true), (0.5, false)] {
+            var again = measured(factor)
+            let fresh = sizes(again)
+            PageLayout.keepSizes(of: words, in: &again) { $0 }
+            for (a, b) in zip(sizes(again), isKept ? sizes(words) : fresh) { XCTAssertEqual(a, b, accuracy: 0.01) }
+        }
+    }
+
     /// An empty desk isn't worth reading; a page of text is.
     func testBlankViewIsRecognised() throws {
         let context = CIContext(), page = try XCTUnwrap(SamplePage.render(vertical: true, width: 1512, height: 2016))

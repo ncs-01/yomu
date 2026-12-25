@@ -59,7 +59,7 @@ struct PageWord: Identifiable, Equatable, Sendable {
         let text: String
         let quad: Quad
         /// Size of the printed characters, in image pixels like everything here.
-        let em: CGFloat
+        var em: CGFloat
         /// Space toward the neighbouring line.
         var room = CGFloat.infinity
         /// Space to the readings before and after on the same line.
@@ -182,6 +182,41 @@ enum PageLayout {
             guard abs(d.across) < left.em * 0.6, d.along > -left.em * 0.5 else { continue }   // same line
             words[a.0].ruby[a.1].spaceAfter = max(0, d.along)
             words[b.0].ruby[b.1].spaceBefore = max(0, d.along)
+        }
+    }
+
+    /// Live mode reads the same page again and again, and each reading measures it slightly differently.
+    /// Keeps the sizes from the last one, so furigana already on screen doesn't change size.
+    /// - Parameter place: where a point of the old image is in the new one.
+    static func keepSizes(of old: [PageWord], in words: inout [PageWord], place: (CGPoint) -> CGPoint) {
+        let earlier = Dictionary(grouping: old.flatMap(\.ruby), by: \.text)
+        var unmatched: [(Int, Int)] = [], shares: [CGFloat] = []
+        for w in words.indices {
+            for r in words[w].ruby.indices {
+                let now = words[w].ruby[r]
+                guard let before = earlier[now.text]?.first(where: { place($0.quad.center).distance(to: now.quad.center) < now.em * 0.5 }),
+                      before.quad.length > 0 else {
+                    unmatched.append((w, r))
+                    continue
+                }
+                let scale = place(before.quad.topLeft).distance(to: place(before.quad.topRight)) / before.quad.length
+                // A clearly different measurement means the earlier one was wrong; print must stay uncovered.
+                guard abs(before.em * scale / now.em - 1) < 0.15, now.room > before.room * scale * 0.8 else {
+                    unmatched.append((w, r))
+                    continue
+                }
+                words[w].ruby[r].em = before.em * scale
+                words[w].ruby[r].room = before.room * scale
+                words[w].ruby[r].spaceBefore = before.spaceBefore * scale
+                words[w].ruby[r].spaceAfter = before.spaceAfter * scale
+                shares.append(before.room / before.em)
+            }
+        }
+        // Words that just came into view match the ones beside them.
+        guard !shares.isEmpty else { return }
+        let typical = shares.sorted()[shares.count / 2]
+        for (w, r) in unmatched {
+            words[w].ruby[r].room = min(words[w].ruby[r].room, words[w].ruby[r].em * typical)
         }
     }
 
