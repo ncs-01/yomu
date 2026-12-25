@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Builds Yomu/Resources/jmdict.sqlite from JMdict_e.gz.
 
-    curl -O http://ftp.edrdg.org/pub/Nihongo/JMdict_e.gz
+    curl --proto =https -fLO https://www.edrdg.org/pub/Nihongo/JMdict_e.gz
     python3 -I scripts/build_dictionary.py JMdict_e.gz Yomu/Resources/jmdict.sqlite
 """
 import gzip, json, os, re, sqlite3, sys

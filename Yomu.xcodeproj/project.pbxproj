@@ -301,7 +301,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				DEVELOPMENT_TEAM = 8C3S69U35B;
 				ENABLE_PREVIEWS = YES;
-				INFOPLIST_KEY_NSCameraUsageDescription = "Yomu photographs book pages to add furigana. Pages stay on your iPhone and are not saved.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Yomu uses the camera to add furigana to book pages. Pictures stay on your iPhone and are never saved. Saving a word also saves its sentence.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
@@ -360,7 +360,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				DEVELOPMENT_TEAM = 8C3S69U35B;
 				ENABLE_PREVIEWS = YES;
-				INFOPLIST_KEY_NSCameraUsageDescription = "Yomu photographs book pages to add furigana. Pages stay on your iPhone and are not saved.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Yomu uses the camera to add furigana to book pages. Pictures stay on your iPhone and are never saved. Saving a word also saves its sentence.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
