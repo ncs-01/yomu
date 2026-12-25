@@ -269,7 +269,7 @@ final class PageReaderTests: XCTestCase {
     /// Two bad readings in a row leave the furigana up; a third takes it down.
     func testLiveOverlaySurvivesBadReadings() async throws {
         struct Unreadable: Error {}
-        let page = try XCTUnwrap(SamplePage.render(vertical: true, width: 756, height: 1008))
+        let page = try XCTUnwrap(SamplePage.render(vertical: true, width: 1512, height: 2016))
         let words = try await PageReader.read(try XCTUnwrap(SamplePage.render(vertical: true)))
         let frame = try XCTUnwrap(SamplePage.frame(of: page, corners: SamplePage.handheld(0), context: CIContext()))
         let calls = FakeReadings()
@@ -290,9 +290,48 @@ final class PageReaderTests: XCTestCase {
         XCTAssertEqual(readingsWhenGone, 7)
     }
 
+    /// Moving to another page hides the old furigana and reads the new page at once, not when the old
+    /// reading happens to expire.
+    func testLiveReadsNewPageAtOnce() async throws {
+        let context = CIContext(), corners = SamplePage.handheld(0)
+        let text = String(repeating: "昨日は友達と映画を見に行った。帰りに駅前の店で夕食を食べ、電車で家に帰った。", count: 4)
+        let first = try XCTUnwrap(SamplePage.render(vertical: true, width: 1512, height: 2016))
+        let second = try XCTUnwrap(SamplePage.render(vertical: true, width: 1512, height: 2016, text: text))
+        let words = try await PageReader.read(first)
+        let before = try XCTUnwrap(SamplePage.frame(of: first, corners: corners, context: context))
+        let after = try XCTUnwrap(SamplePage.frame(of: second, corners: corners, context: context))
+        let calls = FakeReadings()
+        let reader = LiveReader { _ in _ = await calls.next(); return words }
+        func show(_ frame: LiveFrame, times: Int) async throws -> [Int?] {
+            var ids: [Int?] = []
+            for _ in 0..<times {
+                ids.append(await reader.process(frame)?.id)
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            return ids
+        }
+        let shown = try await show(before, times: 10)
+        XCTAssertEqual(shown.last, 1)
+        let next = try await show(after, times: 10)
+        XCTAssertFalse(next.dropFirst(2).contains(1), "old furigana left on the new page")
+        XCTAssertEqual(next.last, 2)
+        let count = await calls.count
+        XCTAssertEqual(count, 2)
+    }
+
+    /// An empty desk isn't worth reading; a page of text is.
+    func testBlankViewIsRecognised() throws {
+        let context = CIContext(), page = try XCTUnwrap(SamplePage.render(vertical: true, width: 1512, height: 2016))
+        let empty = try XCTUnwrap(SamplePage.render(vertical: true, width: 1512, height: 2016, text: "　"))
+        for (image, isBlank) in [(page, false), (empty, true)] {
+            let frame = try XCTUnwrap(SamplePage.frame(of: image, corners: SamplePage.handheld(0), context: context))
+            XCTAssertEqual(Thumbnail(frame.buffer, context: context).isBlank, isBlank)
+        }
+    }
+
     /// With no earlier frame to compare, the phone may still be moving, so nothing is read yet.
     func testLiveWaitsUntilSteady() async throws {
-        let page = try XCTUnwrap(SamplePage.render(vertical: true, width: 756, height: 1008))
+        let page = try XCTUnwrap(SamplePage.render(vertical: true, width: 1512, height: 2016))
         let frame = try XCTUnwrap(SamplePage.frame(of: page, corners: SamplePage.handheld(0), context: CIContext()))
         let calls = FakeReadings()
         let reader = LiveReader { _ in _ = await calls.next(); return [] }
@@ -340,7 +379,7 @@ final class PageReaderTests: XCTestCase {
         XCTAssertLessThan(errors.last!, 0.015)
     }
 
-    private static func project(_ p: CGPoint, _ q: [CGPoint]) -> CGPoint {
+    static func project(_ p: CGPoint, _ q: [CGPoint]) -> CGPoint {
         let d1 = CGPoint(x: q[1].x - q[2].x, y: q[1].y - q[2].y), d2 = CGPoint(x: q[3].x - q[2].x, y: q[3].y - q[2].y)
         let d3 = CGPoint(x: q[0].x - q[1].x + q[2].x - q[3].x, y: q[0].y - q[1].y + q[2].y - q[3].y)
         let den = d1.x * d2.y - d2.x * d1.y
