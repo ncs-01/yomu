@@ -84,13 +84,17 @@ actor LiveReader {
         if let anchor, let guess = motion {
             if anchor.thumbnail.matches(thumbnail, moved: guess) {
                 mismatches = 0
-            } else if isSteady, let found = await Self.register(anchor.key, input),
-                      anchor.thumbnail.matches(thumbnail, moved: found) {
-                // Tracking slipped, but it is still the same page.
-                self.anchor?.pose = found.inverse * pose
-                (motion, mismatches) = (found, 0)
             } else {
-                mismatches += 1
+                let found = isSteady ? await Self.register(anchor.key, input) : nil
+                // A reading finished meanwhile; its words wait for a frame that matches them.
+                guard self.anchor?.id == anchor.id else { return nil }
+                if let found, anchor.thumbnail.matches(thumbnail, moved: found) {
+                    // Tracking slipped, but it is still the same page.
+                    self.anchor?.pose = found.inverse * pose
+                    (motion, mismatches) = (found, 0)
+                } else {
+                    mismatches += 1
+                }
             }
         }
         let isLost = anchor == nil || mismatches >= 2

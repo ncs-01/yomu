@@ -7,9 +7,8 @@ struct PageCanvas: UIViewRepresentable {
     let showsAllRuby: Bool
     let rubySize: Double
     let allowsOverlap: Bool
-    /// Checked-off words get no furigana; those due a test get a dot in its place.
+    /// Words the reader can manage get no furigana.
     let knownIDs: Set<Int>
-    let testIDs: Set<Int>
     let selection: PageWord?
     let onTap: (PageWord?) -> Void
     let onSwipe: (PageCanvasView.Swipe) -> Void
@@ -20,7 +19,7 @@ struct PageCanvas: UIViewRepresentable {
         view.onTap = onTap
         view.onSwipe = onSwipe
         view.update(words: words, showsAllRuby: showsAllRuby, rubySize: rubySize, allowsOverlap: allowsOverlap,
-                    knownIDs: knownIDs, testIDs: testIDs, selection: selection)
+                    knownIDs: knownIDs, selection: selection)
     }
 }
 
@@ -37,9 +36,7 @@ final class PageCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
     private let imageSize: CGSize
     private var words: [PageWord] = []
     private var rubyLayers: [Int: [RubyLayer]] = [:]
-    private var dots: [Int: CAShapeLayer] = [:]
     private var knownIDs: Set<Int> = []
-    private var testIDs: Set<Int> = []
     private var showsAllRuby = true
     private var rubySize = RubyGeometry.defaultSize
     private var allowsOverlap = false
@@ -100,13 +97,13 @@ final class PageCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
     }
 
     func update(words: [PageWord], showsAllRuby: Bool, rubySize: Double, allowsOverlap: Bool,
-                knownIDs: Set<Int>, testIDs: Set<Int>, selection: PageWord?) {
+                knownIDs: Set<Int>, selection: PageWord?) {
+        let knownChanged = knownIDs != self.knownIDs
         self.knownIDs = knownIDs
-        self.testIDs = testIDs
         let selectionChanged = selection != self.selection
         self.showsAllRuby = showsAllRuby
         self.selection = selection
-        if words != self.words || rubySize != self.rubySize || allowsOverlap != self.allowsOverlap {
+        if words != self.words || rubySize != self.rubySize || allowsOverlap != self.allowsOverlap || knownChanged {
             self.words = words
             self.rubySize = rubySize
             self.allowsOverlap = allowsOverlap
@@ -122,11 +119,11 @@ final class PageCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
     private func rebuildRuby() {
         rubyLayers.values.joined().forEach { $0.removeFromSuperlayer() }
         rubyLayers = [:]
-        dots.values.forEach { $0.removeFromSuperlayer() }
-        dots = [:]
+        var words = words
+        PageLayout.releaseSpaces(&words, hiding: knownIDs)
         for word in words where !word.ruby.isEmpty {
             rubyLayers[word.id] = word.ruby.map { ruby in
-                let layer = RubyLayer(ruby, size: rubySize, scale: scale, allowsOverlap: allowsOverlap)
+                let layer = RubyLayer(ruby, size: rubySize, scale: scale, legible: RubyGeometry.legible, allowsOverlap: allowsOverlap)
                 content.layer.addSublayer(layer)
                 return layer
             }
@@ -137,26 +134,8 @@ final class PageCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
 
     private func updateVisibility() {
         for (id, layers) in rubyLayers {
-            // Tapping reveals a reading, except while that word is being tested.
-            let isShown = !testIDs.contains(id) && (id == selection?.id || showsAllRuby && !knownIDs.contains(id))
+            let isShown = id == selection?.id || showsAllRuby && !knownIDs.contains(id)
             layers.forEach { $0.isHidden = !isShown }
-        }
-        updateDots()
-    }
-
-    private func updateDots() {
-        for (id, dot) in dots where !testIDs.contains(id) {
-            dot.removeFromSuperlayer()
-            dots[id] = nil
-        }
-        for word in words where testIDs.contains(word.id) && dots[word.id] == nil {
-            guard let ruby = word.ruby.first else { continue }
-            let g = RubyGeometry(ruby, size: rubySize, scale: scale, allowsOverlap: allowsOverlap), r = max(ruby.em * scale * 0.09, 1.5)
-            let dot = CAShapeLayer()
-            dot.path = CGPath(ellipseIn: CGRect(x: g.center.x - r, y: g.center.y - r, width: r * 2, height: r * 2), transform: nil)
-            dot.fillColor = UIColor(red: 0.36, green: 0.42, blue: 0.85, alpha: 1).cgColor
-            content.layer.addSublayer(dot)
-            dots[word.id] = dot
         }
     }
 

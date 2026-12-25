@@ -16,14 +16,23 @@ struct DictionaryEntry: Identifiable, Equatable, Sendable {
 /// Not thread-safe by itself; it is owned by the `TextAnalyzer` actor.
 final class DictionaryStore {
     private var db: OpaquePointer?
+    private let url: URL
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
+    private var kanjiInfo: [Character: KanjiInfo] = [:]
+
     init?(url: URL? = Bundle.main.url(forResource: "jmdict", withExtension: "sqlite")) {
+        guard let url else { return nil }
+        self.url = url
+        guard open() else { return nil }
+    }
+
+    private func open() -> Bool {
+        sqlite3_close(db)
+        db = nil
         // Immutable: the bundled file never changes, so SQLite can skip locking and change checks.
-        guard let url,
-              sqlite3_open_v2(url.absoluteString + "?immutable=1", &db,
-                              SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_URI, nil) == SQLITE_OK
-        else { return nil }
+        return sqlite3_open_v2(url.absoluteString + "?immutable=1", &db,
+                               SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_URI, nil) == SQLITE_OK
     }
 
     deinit { sqlite3_close(db) }
@@ -33,6 +42,44 @@ final class DictionaryStore {
         query("SELECT reading, score FROM forms WHERE text = ? AND is_kanji = 1 ORDER BY score DESC", text) {
             (Self.string($0, 0).hiragana, Int(sqlite3_column_int($0, 1)))
         }
+    }
+
+    /// School grade by which this word can be read: its hardest kanji, or junior high if the reading
+    /// isn't made of the kanji's own (大人 おとな).
+    func level(of surface: String, reading: String) -> Int {
+        let segments = FuriganaAligner.align(surface: surface, reading: reading)
+        guard !segments.isEmpty else { return surface.containsKanji ? KanjiLevel.beyond : 0 }
+        let characters = Array(surface)
+        var level = 0
+        for segment in segments {
+            var kanji: [KanjiInfo] = []
+            for c in characters[segment.range] {
+                if c == "々", let last = kanji.last { kanji.append(last); continue }
+                guard let info = info(of: c) else {
+                    if c.isKanji { return KanjiLevel.beyond }
+                    continue
+                }
+                kanji.append(info)
+                level = max(level, info.grade)
+            }
+            if !KanjiInfo.composes(kanji[...], segment.reading[...]) { level = max(level, KanjiLevel.juniorHigh.rawValue) }
+        }
+        return level
+    }
+
+    /// One short definition in Japanese, if there is a trustworthy one.
+    func japanese(_ text: String, reading: String) -> String? {
+        query("SELECT gloss, reading FROM japanese WHERE text = ?", text) { (Self.string($0, 0), Self.string($0, 1)) }
+            .first { $0.1 == reading.hiragana }?.0
+    }
+
+    private func info(of c: Character) -> KanjiInfo? {
+        if let known = kanjiInfo[c] { return known }
+        let found = query("SELECT grade, readings FROM kanji WHERE char = ?", String(c)) {
+            KanjiInfo(grade: Int(sqlite3_column_int($0, 0)), list: Self.string($0, 1))
+        }.first
+        kanjiInfo[c] = found
+        return found
     }
 
     /// A far more common reading of the very same word, if there is one: 日本人 にっぽんじん → にほんじん.
@@ -89,13 +136,26 @@ final class DictionaryStore {
         sqlite3_column_text(row, column).map { String(cString: $0) } ?? ""
     }
 
+    /// SQLite gives up on a file that was replaced while open, as happens when simulators running side
+    /// by side share the app's files. Opening it again is enough.
     private func query<T>(_ sql: String, _ argument: String, _ map: (OpaquePointer) -> T) -> [T] {
+        if let rows = run(sql, argument, map) { return rows }
+        return open() ? run(sql, argument, map) ?? [] : []
+    }
+
+    /// Nil if the database can't be read.
+    private func run<T>(_ sql: String, _ argument: String, _ map: (OpaquePointer) -> T) -> [T]? {
         var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else { return [] }
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else { return nil }
         defer { sqlite3_finalize(statement) }
         sqlite3_bind_text(statement, 1, argument, -1, Self.transient)
         var result: [T] = []
-        while sqlite3_step(statement) == SQLITE_ROW { result.append(map(statement)) }
-        return result
+        while true {
+            switch sqlite3_step(statement) {
+            case SQLITE_ROW: result.append(map(statement))
+            case SQLITE_DONE: return result
+            default: return nil
+            }
+        }
     }
 }

@@ -5,14 +5,71 @@ import Vision
 
 /// Image in, positioned words out. Everything runs on device.
 enum PageReader {
+    /// The recognised print, before any language work, so readings can be redone without a new look at the photo.
+    struct Print: Sendable {
+        var lines: [TextLine]
+        /// Lean of the print, by place.
+        var slant: @Sendable (CGPoint) -> CGFloat = { _ in 0 }
+    }
+
+    struct Reading {
+        let print: Print
+        let words: [PageWord]
+    }
+
     static func read(_ image: CGImage) async throws -> [PageWord] {
+        await words(in: try await print(in: image))
+    }
+
+    static func print(in image: CGImage) async throws -> Print {
         async let ink = InkAligner(image)   // alongside recognition, which takes far longer
-        var lines = PageLayout.removingPrintedRuby(try await recognize(image))
-        var slant: (CGPoint) -> CGFloat = { _ in 0 }
-        if let aligner = await ink {
-            lines = lines.map(aligner.aligned)
-            slant = aligner.slant(of: lines)
+        let lines = PageLayout.removingPrintedRuby(try await recognize(image))
+        return settled(lines, ink: await ink)
+    }
+
+    /// Reads the page again, a few lines at a time. Vision shrinks whatever it is given to a fixed
+    /// size, so on a whole page small, dense kanji lose their strokes; a strip keeps them.
+    static func reread(_ image: CGImage, _ first: Print) async throws -> Print {
+        async let ink = InkAligner(image)
+        let strips = PageLayout.strips(first.lines)
+        let page = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        let lines = try await withThrowingTaskGroup(of: (Int, [TextLine]).self) { group in
+            for (n, strip) in strips.enumerated() {
+                group.addTask {
+                    // One unreadable strip mustn't cost the others their second look.
+                    @Sendable func look(at area: CGRect) async -> [TextLine] {
+                        let area = area.intersection(page).integral
+                        guard !area.isEmpty, let crop = image.cropping(to: area) else { return [] }
+                        return ((try? await recognize(crop)) ?? []).map { $0.moved(by: area.origin) }
+                    }
+                    let area = PageLayout.area(of: strip)
+                    if let (first, second) = PageLayout.halves(of: strip) {
+                        async let start = look(at: first)
+                        async let end = look(at: second)
+                        if let joined = PageLayout.joined(strip, starts: await start, ends: await end) {
+                            return (n, PageLayout.improved(strip, with: joined))
+                        }
+                    }
+                    try Task.checkCancellation()
+                    return (n, PageLayout.improved(strip, with: await look(at: area)))
+                }
+            }
+            var result = strips
+            for try await (n, strip) in group { result[n] = strip }
+            return result.flatMap { $0 }
         }
+        let checked = await MisreadFixer.settle(first.lines, lines) { await TextAnalyzer.shared.strain(of: $0) }
+        return settled(checked, ink: await ink)
+    }
+
+    private static func settled(_ lines: [TextLine], ink: InkAligner?) -> Print {
+        guard let ink else { return Print(lines: lines) }
+        let aligned = lines.map(ink.aligned)
+        return Print(lines: aligned, slant: ink.slant(of: aligned))
+    }
+
+    static func words(in print: Print) async -> [PageWord] {
+        let (lines, slant) = (print.lines, print.slant)
         var words: [PageWord] = []
         for paragraph in PageLayout.paragraphs(lines) {
             let text = paragraph.map(\.text).joined()

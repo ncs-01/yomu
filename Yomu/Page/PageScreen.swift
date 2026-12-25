@@ -9,77 +9,141 @@ final class PageSession: Identifiable {
     private(set) var status = Status.reading
     private(set) var words: [PageWord] = []
     var selection: PageWord?
+    private var print: PageReader.Print?
+    /// Goes up when the print or the corrections change, which makes analysis under way out of date.
+    private var version = 0
 
-    /// Each kanji word once, in reading order.
-    private(set) var kanjiWords: [PageWord] = []
-    /// Words on this page that are checked off, by `PageWord.knownKey`.
-    private var knownKeys: Set<String> = []
-    /// Those due a test and not yet answered on this page.
-    private var testKeys: Set<String> = []
+    private var help = KnownWords()
+    /// Words that joined the list from this page, by `PageWord.knownKey`.
+    private var added: Set<String> = []
     private(set) var knownIDs: Set<Int> = []
-    private(set) var testIDs: Set<Int> = []
 
     init(image: CGImage) { self.image = image }
 
-    func isKnown(_ word: PageWord) -> Bool { knownIDs.contains(word.id) }
-    func isTest(_ word: PageWord) -> Bool { testIDs.contains(word.id) }
+    func isKnown(_ word: PageWord) -> Bool { help.known.contains(word.knownKey) }
 
-    func setKnown(_ known: Bool, _ word: PageWord, in context: ModelContext) {
+    func setKnown(_ isKnown: Bool, _ word: PageWord, in context: ModelContext) {
         let key = word.knownKey
-        try? context.delete(model: KnownWord.self, where: #Predicate { $0.key == key })
-        if known { context.insert(KnownWord(key: key, term: word.lemma, reading: word.lemmaReading)) }
+        entry(for: word, in: context).isKnown = isKnown
         try? context.save()
-        if known { knownKeys.insert(key) } else { knownKeys.remove(key) }
-        testKeys.remove(key)
+        if isKnown { help.known.insert(key); help.studying.remove(key) } else { help.known.remove(key); help.studying.insert(key) }
         updateIDs()
     }
 
-    /// The answer has been shown, so the word can't be tested again on this page.
-    func endTest(_ word: PageWord) {
-        testKeys.remove(word.knownKey)
+    /// Opening a kanji word puts it on the study list, so it gets furigana from then on even within
+    /// the kanji level. A word already marked known stays known.
+    func lookedUp(_ word: PageWord, in context: ModelContext) {
+        guard word.surface.containsKanji else { return }
+        let entry = entry(for: word, in: context)
+        entry.lookedUpAt = .now
+        if entry.isKnown { try? context.save() } else { setKnown(false, word, in: context) }
+    }
+
+    func describe(_ word: PageWord, meaning: String, japanese: String?, in context: ModelContext) {
+        guard let entry = LookedUpWord.find(word.knownKey, in: context) else { return }
+        entry.meaning = meaning
+        entry.japanese = japanese ?? ""
+        try? context.save()
+    }
+
+    private func entry(for word: PageWord, in context: ModelContext) -> LookedUpWord {
+        if let known = LookedUpWord.find(word.knownKey, in: context) { return known }
+        let new = LookedUpWord(key: word.knownKey, term: word.lemma, reading: word.lemmaReading, phrase: word.phrase)
+        context.insert(new)
+        added.insert(word.knownKey)
+        return new
+    }
+
+    func setLevel(_ level: KanjiLevel) {
+        help.level = level
         updateIDs()
     }
 
-    func confirm(_ word: PageWord, in context: ModelContext) {
-        let key = word.knownKey
-        for known in (try? context.fetch(FetchDescriptor<KnownWord>(predicate: #Predicate { $0.key == key }))) ?? [] {
-            known.confirmedAt = .now
-            known.timesConfirmed += 1
+    /// Fixes a reading here and wherever the page has the same word read the same way, and remembers it.
+    func correct(_ word: PageWord, to reading: String, in context: ModelContext) async {
+        guard reading != word.lemmaReading else { return }
+        forget(word.knownKey, in: context)
+        // A second fix in the same place replaces the first: that was a slip.
+        let lemma = word.lemma
+        for old in (try? context.fetch(FetchDescriptor<ReadingCorrection>(predicate: #Predicate { $0.lemma == lemma }))) ?? []
+        where old.neighbours == word.neighbours { context.delete(old) }
+        context.insert(ReadingCorrection(lemma: lemma, reading: reading, neighbours: word.neighbours))
+        try? context.save()
+        await ReadingCorrection.load(from: context)
+        version += 1
+        // The closer look may arrive meanwhile, so always finish with the latest print.
+        while let print {
+            let started = version, fresh = await PageReader.words(in: print)
+            guard started == version else { continue }
+            words = fresh
+            break
         }
-        try? context.save()
+        updateIDs()
+        if selection != nil { selection = self.word(inPlaceOf: word) }
     }
 
-    private func loadKnown(from context: ModelContext) {
-        let known = (try? context.fetch(FetchDescriptor<KnownWord>())) ?? []
-        var seen = Set<String>()
-        kanjiWords = words.filter { $0.isKanjiWord && seen.insert($0.knownKey).inserted }
-        knownKeys = seen.intersection(known.map(\.key))
-        testKeys = seen.intersection(known.filter { $0.isDue() }.map(\.key))
-        updateIDs()
+    private func word(inPlaceOf old: PageWord) -> PageWord? {
+        guard let center = old.boxes.first?.center else { return nil }
+        return words.first { $0.boxes.contains { $0.bounds.contains(center) } }
     }
 
     private func updateIDs() {
-        let kanji = words.filter(\.isKanjiWord).map { (id: $0.id, key: $0.knownKey) }
-        knownIDs = Set(kanji.filter { knownKeys.contains($0.key) }.map(\.id))
-        testIDs = Set(kanji.filter { testKeys.contains($0.key) }.map(\.id))
+        let kanji = words.filter(\.isKanjiWord)
+        knownIDs = Set(kanji.filter(help.covers).map(\.id))
     }
 
+    private func show(_ reading: PageReader.Reading) {
+        print = reading.print
+        version += 1
+        var fresh = reading.words
+        PageLayout.keepSizes(of: words, in: &fresh) { $0 }
+        words = fresh
+        updateIDs()
+    }
+
+    /// Takes a misread word off the list, unless it was there before this page.
+    private func forget(_ key: String, in context: ModelContext) {
+        guard added.remove(key) != nil, let wrong = LookedUpWord.find(key, in: context), !wrong.isKnown else { return }
+        context.delete(wrong)
+        help.studying.remove(key)
+        try? context.save()
+    }
+
+    /// The closer look may turn an open 主目 into 主目的: the card moves to the word now in its place.
+    private func followSelection(in context: ModelContext) {
+        // Every word opened so far may have been misread, not just the open one.
+        let present = Set(words.map(\.knownKey))
+        added.filter { !present.contains($0) }.forEach { forget($0, in: context) }
+        updateIDs()
+        if let old = selection { selection = word(inPlaceOf: old) }
+    }
+
+    /// Shows a first reading at once, then a closer one of the same photo.
     func read(knownFrom context: ModelContext) async {
         do {
-            words = try await PageReader.read(image)
-            loadKnown(from: context)
+            let first = try await PageReader.print(in: image)
+            help = KnownWords(from: context)
+            show(.init(print: first, words: await PageReader.words(in: first)))
             status = words.isEmpty ? .empty : .ready
+            guard !words.isEmpty else { return }
+            let second = try await PageReader.reread(image, first)
+            while true {
+                let started = version, words = await PageReader.words(in: second)
+                try Task.checkCancellation()
+                // A reading fixed meanwhile must be in it.
+                guard started == version else { continue }
+                show(.init(print: second, words: words))
+                break
+            }
+            followSelection(in: context)
         } catch is CancellationError {
         } catch {
-            status = .failed
+            if words.isEmpty { status = .failed }   // a failed second look leaves the first in place
         }
     }
 }
 
-enum ReadingMode: String, CaseIterable {
-    case reading, learning
-    var title: String { self == .reading ? "Read" : "Learn" }
-}
+enum ReadingMode: String { case reading, learning }
 
 struct PageScreen: View {
     @Bindable var session: PageSession
@@ -92,7 +156,7 @@ struct PageScreen: View {
     @AppStorage("allowsOverlap") private var allowsOverlap = false
     @AppStorage("translatesSentences") private var translatesSentences = false
     @Environment(\.modelContext) private var context
-    @State private var showsChecklist = false
+    @AppStorage(KanjiLevel.key) private var level = KanjiLevel.none
     @State private var showsTextSize = false
     @State private var drag = CGSize.zero
     @State private var isLeaving = false
@@ -103,13 +167,14 @@ struct PageScreen: View {
             .overlay(alignment: .bottom) {
                 if let word = session.selection, !isDragging {
                     WordCard(word: word, session: session) { select(nil) }
-                        .id(word.id)
+                        .id("\(word.surface) \(word.lemma) \(word.reading)")   // a fresh card for a new word or a fixed reading
                         .padding(.horizontal, 12)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
             .animation(.easeOut(duration: 0.15), value: isDragging)
             .task { await session.read(knownFrom: context) }
+            .onChange(of: level) { session.setLevel(level) }
             .task { if translatesSentences { await SentenceTranslator.shared.prepare() } }
             .sensoryFeedback(.selection, trigger: session.selection?.id)
             .accessibilityAction(.escape, onClose)
@@ -119,7 +184,7 @@ struct PageScreen: View {
 
     private var page: some View {
         PageCanvas(image: session.image, words: session.words, showsAllRuby: mode == .reading,
-                   rubySize: rubySize, allowsOverlap: allowsOverlap, knownIDs: session.knownIDs, testIDs: session.testIDs,
+                   rubySize: rubySize, allowsOverlap: allowsOverlap, knownIDs: session.knownIDs,
                    selection: session.selection, onTap: select, onSwipe: swipe)
             .clipShape(.rect(cornerRadius: isDragging ? 40 : 0))
             .scaleEffect(1 - min(max(drag.height, 0) / 2400, 0.2))
@@ -148,19 +213,30 @@ struct PageScreen: View {
     }
 
     private var textSizeButton: some View {
-        Button("Furigana size", systemImage: "textformat.size") { showsTextSize = true }
+        Button("Furigana options", systemImage: "textformat.size") { showsTextSize = true }
             .labelStyle(.iconOnly)
             .font(.headline)
             .buttonStyle(GlassButtonStyle(width: 44))
             .popover(isPresented: $showsTextSize) {
                 VStack(spacing: 8) {
+                    Text("Kanji I can already read").font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Picker("Kanji I can already read", selection: $level) {
+                        ForEach(KanjiLevel.allCases) { Text($0.title).tag($0) }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Text("Furigana appears only on words beyond this. Tap a bare word and it gets furigana from then on.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Divider().padding(.vertical, 4)
                     HStack(spacing: 14) {
                         Text("あ").font(.footnote)
                         Slider(value: $rubySize, in: RubyGeometry.sizes, step: 0.05) { Text("Furigana size") }
                         Text("あ").font(.title2)
                     }
                     Toggle("Allow overlap", isOn: $allowsOverlap).font(.subheadline)
-                    Text(allowsOverlap ? "Large furigana may cover the next line." : "Limited by the space between lines.")
+                    Text(allowsOverlap ? "Large furigana may cover the next line." : "Kept clear of the next line.")
                         .font(.caption).foregroundStyle(.secondary)
                     Button("Reset") { (rubySize, allowsOverlap) = (RubyGeometry.defaultSize, false) }
                         .font(.footnote)
@@ -181,21 +257,7 @@ struct PageScreen: View {
             Spacer()
             statusPill
             Spacer()
-            if !session.kanjiWords.isEmpty {
-                Button("Kanji on this page", systemImage: "checklist") { showsChecklist = true }
-                    .labelStyle(.iconOnly)
-                    .font(.headline)
-                    .buttonStyle(GlassButtonStyle(width: 44))
-                    .sheet(isPresented: $showsChecklist) { PageChecklist(session: session) }
-            }
             textSizeButton
-            Button(mode.title, systemImage: mode == .reading ? "eye" : "eye.slash") {
-                mode = mode == .reading ? .learning : .reading
-            }
-            .font(.subheadline.weight(.semibold))
-            .buttonStyle(GlassButtonStyle())
-            .accessibilityLabel(mode == .reading ? "Reading Mode, furigana shown" : "Learning Mode, furigana hidden")
-            .accessibilityHint("Switches modes")
         }
         .padding(.horizontal, 16)
     }

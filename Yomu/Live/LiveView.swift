@@ -15,13 +15,13 @@ final class LiveSession {
         await reader.reset()
         view.clear()
         wordCount = 0
-        var shown = -1, known: Set<String> = []
+        var shown = -1, known = KnownWords()
         for await frame in frames {
             let overlay = await reader.process(frame)
             guard !Task.isCancelled else { break }
             guard !isFrozen else { continue }
             if let overlay, overlay.id != shown {
-                known = Set(((try? context.fetch(FetchDescriptor<KnownWord>())) ?? []).map(\.key))
+                known = KnownWords(from: context)
             }
             shown = overlay?.id ?? -1
             view.show(frame, overlay, known: known)
@@ -68,7 +68,7 @@ final class LiveView: UIView {
         shownID = -1
     }
 
-    func show(_ frame: LiveFrame, _ overlay: LiveReader.Overlay?, known: Set<String>) {
+    func show(_ frame: LiveFrame, _ overlay: LiveReader.Overlay?, known: KnownWords) {
         guard bounds.width > 0 else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -88,7 +88,10 @@ final class LiveView: UIView {
         if overlay.id != shownID || rubySize != shownSize || allowsOverlap != shownOverlap {
             (shownID, shownSize, shownOverlap) = (overlay.id, rubySize, allowsOverlap)
             overlayLayer.sublayers?.forEach { $0.removeFromSuperlayer() }
-            for word in overlay.words where !known.contains(word.knownKey) {
+            var words = overlay.words
+            let hidden = Set(words.filter(known.covers).map(\.id))
+            PageLayout.releaseSpaces(&words, hiding: hidden)
+            for word in words where !hidden.contains(word.id) {
                 for ruby in word.ruby {
                     // No minimum: it would make the size depend on how close the camera was when reading.
                     let run = RubyLayer(ruby, size: rubySize, scale: scale, minimum: 0, allowsOverlap: allowsOverlap)

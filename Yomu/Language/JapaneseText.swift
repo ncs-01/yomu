@@ -61,6 +61,40 @@ enum FuriganaAligner {
         }
     }
 
+    /// Reading of an inflected form, from another reading of its dictionary form: 辛い/からい + 辛く → からく.
+    /// Nil if it can't be worked out.
+    static func inflect(lemma: String, reading: String, surface: String) -> String? {
+        if surface == lemma, align(surface: lemma, reading: reading).isEmpty { return nil }
+        if isIrregular(lemma), surface != lemma { return nil }
+        let parts = align(surface: lemma, reading: reading)
+        // One segment over kana as well means the reading couldn't be split.
+        let characters = Array(lemma)
+        guard !parts.isEmpty, parts.allSatisfy({ characters[$0.range].allSatisfy(\.isKanji) }) else { return nil }
+        return replace(kanjiReadings: parts.map(\.reading), in: surface)
+    }
+
+    /// 来る is the one verb whose kanji changes its reading: くる, きた, こない. Not 出来る, where it doesn't.
+    static func isIrregular(_ lemma: String) -> Bool {
+        lemma.hasSuffix("来る") && !(lemma.dropLast(2).last?.isKanji ?? false)
+    }
+
+    /// Puts a reading on each run of kanji and keeps the kana between them.
+    static func replace(kanjiReadings: [String], in surface: String) -> String? {
+        var parts = kanjiReadings[...], result = "", inKanji = false
+        for c in surface {
+            if c.isKanji {
+                if !inKanji {
+                    guard let next = parts.popFirst() else { return nil }
+                    result += next
+                }
+            } else {
+                result.append(c)
+            }
+            inKanji = c.isKanji
+        }
+        return parts.isEmpty ? result.hiragana : nil
+    }
+
     /// Kana runs must match literally; each kanji run takes at least one kana per character if it can.
     private static func match(_ runs: ArraySlice<(range: Range<Int>, isKanji: Bool)>,
                               chars: [Character], kana: ArraySlice<Character>) -> [String]? {

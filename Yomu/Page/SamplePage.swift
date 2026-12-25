@@ -10,7 +10,8 @@ enum SamplePage {
     　吾輩はここで始めて人間というものを見た。しかもあとで聞くとそれは書生という人間の中で一番悪い種族であったそうだ。この書生というのは時々我々を捕まえて食べるという話である。
     """
 
-    static func render(vertical: Bool, width: Int = 1800, height: Int = 2400, lineSpacing: CGFloat = 48, text: String = text) -> CGImage? {
+    static func render(vertical: Bool, width: Int = 1800, height: Int = 2400, lineSpacing: CGFloat = 48, text: String = text,
+                       fontSize: CGFloat = 64) -> CGImage? {
         guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                       space: CGColorSpaceCreateDeviceRGB(),
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
@@ -20,7 +21,7 @@ enum SamplePage {
         let style = NSMutableParagraphStyle()
         style.lineSpacing = lineSpacing
         var attributes: [NSAttributedString.Key: Any] = [
-            .font: UIFont(name: "HiraMinProN-W3", size: 64)!, .paragraphStyle: style,
+            .font: UIFont(name: "HiraMinProN-W3", size: fontSize)!, .paragraphStyle: style,
         ]
         if vertical { attributes[NSAttributedString.Key(kCTVerticalFormsAttributeName as String)] = true }
         let setter = CTFramesetterCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes))
