@@ -1,5 +1,6 @@
 import SwiftData
 import SwiftUI
+import UIKit
 
 @main
 struct YomuApp: App {
@@ -38,6 +39,8 @@ struct RootView: View {
             // After the preview is up, so it never competes with it.
             await Task.detached(priority: .utility) { await PageReader.warmUp() }.value
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIScene.didEnterBackgroundNotification)) { PrivacyCover.show(on: $0.object) }
+        .onReceive(NotificationCenter.default.publisher(for: UIScene.willEnterForegroundNotification)) { _ in PrivacyCover.hide() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active, page == nil { camera.resume() }
             if phase == .background { camera.pause() }
@@ -79,4 +82,27 @@ struct RootView: View {
         }
     }
     #endif
+}
+
+/// Hides the screen in the background. iOS stores a picture of it for the app switcher as soon as the
+/// notification returns, and pages must never be stored. A window's own subview also covers sheets.
+@MainActor
+private enum PrivacyCover {
+    private static var covers: [UIView] = []
+
+    static func show(on scene: Any?) {
+        hide()
+        covers = ((scene as? UIWindowScene)?.windows ?? []).map { window in
+            let cover = UIView(frame: window.bounds)
+            cover.backgroundColor = .black
+            cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            window.addSubview(cover)
+            return cover
+        }
+    }
+
+    static func hide() {
+        covers.forEach { $0.removeFromSuperview() }
+        covers = []
+    }
 }
