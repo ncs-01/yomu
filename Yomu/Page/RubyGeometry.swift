@@ -1,0 +1,46 @@
+import CoreGraphics
+
+/// Size and place of one furigana run, in page-view points. Pure, so the "never touches the next
+/// line" rule can be tested without drawing anything.
+struct RubyGeometry: Equatable {
+    static let sizes = 0.4...1.0
+    static let defaultSize = 0.65
+
+    let fontSize: CGFloat
+    /// Condensing along the text, 1 = natural width.
+    let squeeze: CGFloat
+    let width: CGFloat
+    let center: CGPoint
+    /// Turns the run along its line and leans it like the print.
+    let transform: CGAffineTransform
+
+    /// - Parameters:
+    ///   - size: the reader's setting, as a fraction of the printed character size.
+    ///   - scale: points per image pixel.
+    init(_ ruby: PageWord.Ruby, size: Double, scale: CGFloat) {
+        let em = ruby.em * scale, length = ruby.quad.length * scale
+        // Small print gets a minimum size on screen, but the free space between lines always wins.
+        let wanted = max(em, 14) * size
+        var font = max(min(wanted, ruby.room * scale * 0.88), em * 0.25)
+
+        // A long reading may lean over neighbouring kana, up to halfway to the next reading.
+        let before = min(ruby.spaceBefore * scale / 2 - font * 0.06, font * 0.75)
+        let after = min(ruby.spaceAfter * scale / 2 - font * 0.06, font * 0.75)
+        let available = max(length + before + after, 1)
+        let count = CGFloat(ruby.text.count)
+        // Condense first; past a point smaller letters read better than squashed ones.
+        if available < count * font * 0.65 { font = available / (count * 0.65) }
+        squeeze = min(1, available / (count * font))
+        fontSize = font
+        width = count * font * squeeze
+
+        let start = min(max((length - width) / 2, -before), length + after - width)
+        let q = ruby.quad, across = em / 2 + font / 2 + em * 0.03
+        let along = start + width / 2 + ruby.slant * across
+        let edge = CGPoint(x: (q.topLeft.x + q.bottomLeft.x) / 2 * scale, y: (q.topLeft.y + q.bottomLeft.y) / 2 * scale)
+        center = CGPoint(x: edge.x + cos(q.angle) * along + sin(q.angle) * across,
+                         y: edge.y + sin(q.angle) * along - cos(q.angle) * across)
+        let (c, s) = (cos(q.angle), sin(q.angle))
+        transform = CGAffineTransform(a: c, b: s, c: -s - ruby.slant * c, d: c - ruby.slant * s, tx: 0, ty: 0)
+    }
+}
